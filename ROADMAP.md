@@ -125,7 +125,7 @@
 ## 變更紀錄
 
 <!-- 只記「日期 / 做了什麼 / 測試數」，加上不在別處的教訓。
-     決策與理由在上面那一節，重複問題在 SOP.md，逐檔改動在 git log。這裡不複述 -->
+     決策與理由在上面那一節，重複問題在 `docs/troubleshooting.md`（舊紀錄在 `SOP.md`），逐檔改動在 git log。這裡不複述 -->
 
 - **2026-08-19 · 修掉手機／平板碰不到的操作 + 使用者層測試補齊**
   改動檔案：`index.html`、`js/core.js`、`js/tools.js`、`css/components.css`、
