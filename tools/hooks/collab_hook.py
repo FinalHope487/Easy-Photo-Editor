@@ -1,0 +1,1151 @@
+#!/usr/bin/env python3
+"""collab-kit-init 的 agent hook 共用核心，Claude Code 與 Codex 共用同一份。
+
+用法（由 hook 設定呼叫，從 stdin 讀 JSON）：
+    collab_hook.py --agent claude|codex [--allow-push-main]
+健康檢查（人或 agent 手動跑，不讀 stdin）：
+    collab_hook.py --health [--project DIR]
+    印出兩個 agent 各自最後一次實際觸發 hook 的時間與事件；從沒觸發過印「未觸發」。
+    每次 hook 執行都會把時間寫進 git 目錄的 `collab-heartbeat/<agent>`（寫不進去不影響護欄）
+
+事件：
+  專案文件（STATE.md、QUESTIONS.md、ROADMAP.md、ROADMAP/、DESIGN.md）的位置：.collab-kit-manifest 的
+  `# option:` 行有 layout=docs 時在 docs/ 底下，否則在專案根目錄。
+  SessionStart  開工注入（純文字 stdout）。兩邊都裝：
+                - QUESTIONS.md 有未答題（`## Q<編號>` 標題）時，要求開始本輪任務前先用內建問答工具全部問完，
+                  與本輪無關的題也問，答案排進之後的工作。source＝compact（同一輪的上下文壓縮）時不注入
+                - 只給 Codex：STATE.md 全文（Claude 已經由 CLAUDE.md 的 @STATE.md 載入，再注入是重複）。
+                  STATE.md 超過 6 KiB，或〈目標〉〈下一步〉缺少、重複、空白時，注入內容後附上警告
+                - 開工基線：HEAD 與當下未提交的檔記進 git 目錄（`collab-baseline`），同一 session 只記第一次，給 Stop 比對
+  PostToolUse   檔案工具（Claude 的 Edit／Write／MultiEdit／NotebookEdit、Codex 的 apply_patch）改過的路徑
+                記進 git 目錄（`git rev-parse --git-path collab-close-round`），不寫工作樹。
+                shell 工具（Bash／PowerShell）：同一 session 同一程式先失敗、後用不同指令成功時，記一筆
+                「成功方法」候選到 git 目錄的 `collab-recipes/`（只記指令、平台與時間，不存輸出），
+                等冷審查一起判斷要不要寫進 docs/troubleshooting.md。拿不到結束碼的平台不記（欄位未實機驗證）
+  Stop          本 session 用檔案工具改過、還沒 commit 的檔還在，就擋一次結束回合，提醒照
+                docs/procedures/close-round.md 收尾。有開工基線時另外列出：開工後才變成未提交的其他檔
+                （shell 或別的 session 改的），以及開工後 ROADMAP.md、ROADMAP/ 新增的行（要 agent 確認是否本輪該做）；
+                這兩項同樣內容只提醒一次。QUESTIONS.md 有本 session 開工注入或先前提醒都沒列過的未答題時，
+                也擋一次，要 agent 在結束前用內建問答工具問完（每題同一 session 只提醒一次）。只提醒，不 commit、不 push。
+                stop_hook_active（已續跑過一次）或 background_tasks（只是暫停等背景工作）時不擋
+  PreToolUse    - Bash／PowerShell：
+                  · git push 到 main / master／預設分支（--allow-push-main 時略過）與 force push：需要 user 同意
+                  · 用 file:// 開本機頁面：擋下
+                  · 跑全套測試（docs/testing.md 的 `<!-- collab:full-suite: 指令 -->` 清單，加上不帶範圍的
+                    pytest、npm test 等通用指令）：同一 session 同一指令第 1 次擋下要 agent 確認需要全套，再執行一次放行
+                  · Windows 上含反斜線的 sed -i／perl -i：同一 session 同一指令第 1 次擋下，建議改用腳本檔或編輯工具
+                - 檔案工具（Claude 的 Edit／Write／Read、Codex 的 apply_patch）：碰 .env 與金鑰、憑證類檔案需要 user 同意
+                - 受保護檔分兩步，同一 session、同一組檔各自計數：kit 擁有的規則檔（AGENTS.md、docs/procedures/*.md），
+                  以及公開契約與介面規範（docs/spec.md、DESIGN.md）。第 1 次 deny：規則檔要 agent 想想該不該放別處
+                  （docs/project-rules.md、STATE.md、DECISIONS.md，或寫進 QUESTIONS.md 等 user 決定回提 kit），
+                  契約檔要 agent 確認 user 已明確批准；第 2 次起 Claude 回 ask 由 user 在權限提示決定；
+                  Codex 不支援 ask，第 2 次 deny 並要 agent 用問答工具問 user，第 3 次起放行（user 已同意）。
+                  deny 的理由都附「還沒問過 user 時」的做法：不重試、不停下來等，在 QUESTIONS.md 開一題
+                  （契約檔另寫 <檔名>.proposed.md），先做不依賴它的工作，做完和其他題一起問；user 同意後再改。
+                  沒答的題下次開工由 SessionStart 要求再問。
+                  次數記在 git 目錄（`git rev-parse --git-path collab-rules-edit`）；讀寫失敗或紀錄壞掉一律退回 deny。
+                  Bash 改受保護檔不偵測（不猜 Bash）
+
+刻意不做的事：不用正規表示式去猜 Bash 指令會不會改檔或讀密鑰檔。那種偵測又誤擋又漏擋，
+而且 hook 本來就不是強制邊界；受保護的檔案只看檔案工具的路徑。
+
+需要 user 同意的動作（push main、force push、密鑰檔、受保護檔第 2 次起）：Claude 回 permissionDecision = "ask"，
+由 user 在原生權限提示按允許後由 agent 執行。Codex 不支援 "ask"（回 ask 會讓工具照樣執行），所以一律 deny，
+理由裡寫明「請用內建問答工具問 user」；push 與密鑰檔另寫「user 同意後由 user 自己執行」。
+
+hook 只是護欄，不是強制邊界：兩邊的文件都說明 hook 逾時或出錯時工具會照常執行。
+本腳本出錯一律以結束碼 1 加 stderr 說明收場（兩邊都視為非阻擋錯誤、會顯示出來），
+絕不使用結束碼 2：兩邊都把 2 當成「阻擋」，腳本缺檔或壞掉不能變成整個工作被擋死。
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import collab_adapters as adapters  # noqa: E402
+
+AGENTS = ("claude", "codex")
+STATE_MAX_CHARS = 9000  # Claude 的 additionalContext 上限是 10,000 字元，留一點餘裕
+STATE_MAX_BYTES = 6144  # 規則檔〈撰寫文件〉的 STATE.md 上限；doc_check.py 在 commit 時同樣檢查
+STATE_SECTIONS = ("目標", "下一步")
+STORE = "collab-close-round"  # 收尾提醒的紀錄放在 git 目錄下，不進工作樹
+NO_FILE = "0" * 40  # git log --raw 表示「檔案已刪除」的 blob
+SHOWN = 20
+REMINDER = (
+    "這些檔案你改過但還沒 commit：{files}。照 docs/procedures/close-round.md 收尾。"
+    "如果是驗證沒過、工作未完成、user 明確要求不 commit 或含密鑰檔而不能 commit，在回報寫明原因。"
+)
+
+class AskUser(str):
+    """需要 user 當下同意的動作。Claude 回 ask，交給原生權限提示；Codex 不支援 ask，回 deny 並附 codex_tail。"""
+
+    def __new__(cls, text, codex_tail):
+        obj = str.__new__(cls, text)
+        obj.codex_tail = codex_tail
+        return obj
+
+
+class DenyOnce(str):
+    """同一 session、同一個 key 只擋第 1 次的提醒（內容是理由）。紀錄壞掉時放行：這是提醒，不是保護。"""
+
+    def __new__(cls, text, store, key):
+        obj = str.__new__(cls, text)
+        obj.store, obj.key = store, key
+        return obj
+
+
+CLAUDE_ASK_TAIL = "user 在權限提示按允許，agent 就照這條執行；拒絕就不做。"
+CODEX_RUN_TAIL = "請用內建問答工具向 user 確認；user 同意後，由 user 自己執行這條指令。"
+REASON_PUSH_MAIN = AskUser("需 user 同意：push 到 main / master 或預設分支（規則檔〈必須先問 user〉）。", CODEX_RUN_TAIL)
+REASON_FORCE = AskUser("需 user 同意：force push（規則檔〈必須先問 user〉）。", CODEX_RUN_TAIL)
+REASON_SECRET = AskUser(
+    "需 user 同意：讀取、寫入或提交 .env、金鑰、憑證類檔案（規則檔〈必須先問 user〉）。",
+    "請用內建問答工具向 user 確認；user 同意後，由 user 自己處理。",
+)
+DEFER = (
+    "還沒問過 user 就先別重試，也不要為這件事停下來等 user：把預計改什麼、改哪個檔、為什麼寫成 QUESTIONS.md 的一題"
+    "{proposal}，先做本輪不依賴它的工作，做完再和其他題一起用內建問答工具問 user。"
+    "user 同意後再改一次；不同意或沒答就不改，題留在檔案，下次開工會再問。"
+)
+PROPOSAL_CONTRACT = "（{path} 另把修改後的完整內容寫進同目錄的 <檔名>.proposed.md，例如 docs/spec.proposed.md）"
+REASON_RULES_FIRST = (
+    "{path} 由 kit 擁有，每次重裝整份覆寫。先想想這段內容有沒有更適合的地方："
+    "本專案專屬的規則、授權、指令寫進 docs/project-rules.md；現況約束寫進 STATE.md；"
+    "決定寫進 DECISIONS.md；若認為是各專案都適用的改進，寫進 QUESTIONS.md 等 user 決定是否回提 kit。"
+    "確認非改 {path} 不可、而且 user 已同意，再改一次會交給 user 確認。"
+)
+REASON_CONTRACT_FIRST = (
+    "{path} 是公開契約或介面規範，要 user 明確批准這次修改才能改（agent 自己判斷該改不算）。"
+    "user 已同意，再改一次會交給 user 確認。"
+)
+REASON_RULES_WHY = "{path} 由 kit 擁有，重裝會被覆寫；agent 已被提醒改放 docs/project-rules.md 等處，仍要改"
+REASON_CONTRACT_WHY = "{path} 是公開契約或介面規範，要 user 明確批准"
+CLAUDE_GATE_TAIL = "按允許就改這一次；拒絕就不改。"
+REASON_GATE_CODEX = "Codex 沒有權限提示：user 已在內建問答工具裡同意這次修改，再改一次即放行。"
+REASON_GATE_BROKEN = "{path} 受保護，但編輯次數紀錄無法使用，照舊擋下。"
+REASON_PATCH_UNPARSED = (
+    "這個 patch 解析不到檔案標頭，但內容提到受保護的 {path}。改用 `*** Update File: <路徑>` 標頭重送，"
+    "hook 才能照流程交給 user 決定。"
+)
+RULES_STORE = "collab-rules-edit"  # 受保護檔編輯嘗試次數，放在 git 目錄下
+CONTRACT_FILES = ("docs/spec.md", "DESIGN.md", "docs/DESIGN.md")  # DESIGN.md 依 layout 在根目錄或 docs/
+
+
+class GatedEdit(tuple):
+    """check_files 回傳這個型別，表示這次要改受保護檔（內容是相對路徑，已排序）。"""
+
+
+REASON_FULL_SUITE = (
+    "這條指令會跑全套測試（{command}）。commit 本身不是跑全套的理由：只跑涵蓋本次改動的測試，"
+    "可在既有入口加路徑、-k 等聚焦參數（範圍照 docs/procedures/verification.md 與 docs/testing.md）。"
+    "確認本輪真的需要全套（改到共用介面或資料格式、全域設定、無法界定影響範圍），再執行一次會放行，並在回報寫出理由。"
+)
+REASON_WINDOWS_SED = (
+    "Windows 上 shell 內含反斜線的 sed -i／perl -i 常被多層跳脫（Git Bash、PowerShell、引號）改壞檔案內容。"
+    "改用編輯工具，或把替換寫成 Python 腳本檔再執行。確定這條沒問題，再執行一次會放行。"
+)
+FULL_SUITE_STORE = "collab-full-suite"
+SED_STORE = "collab-windows-sed"
+
+# 檔名（basename）符合就視為密鑰或憑證類檔案。.env.example 之類的範本不算。
+SECRET_NAME = [
+    re.compile(p, re.I)
+    for p in (
+        r"^\.env$",
+        r"^\.env\.(?!example$|sample$|template$|dist$).+$",
+        r"\.pem$",
+        r"\.key$",
+        r"\.(p12|pfx|jks|keystore)$",
+        r"^id_(rsa|dsa|ecdsa|ed25519)$",
+        r"^credentials(\.json)?$",
+        r"^\.(netrc|pypirc|npmrc)$",
+        r"^service[-_]?account.*\.json$",
+        r"^secrets?\.(json|ya?ml|toml)$",
+    )
+]
+
+_WORD = re.compile(r"[^\s'\"`<>|;&()=]+")
+_PUSH = re.compile(
+    r"\bgit\b((?:\s+(?:-C\s+\S+|-c\s+\S+|--[A-Za-z][\w-]*(?:=\S+)?|-[pP]))*)\s+push\b([^;&|\n]*)"
+)
+# 帶值的 git push 選項：值不是 refspec，要跳過
+_PUSH_OPTS_WITH_VALUE = ("-o", "--push-option", "--repo", "--receive-pack", "--exec")
+_REDIRECT = re.compile(r"\d*[<>]+&?\d*")
+_FILE_URL = re.compile(r"(?<![\w:/])file:[/\\]", re.I)
+_BROWSER_TOOL = re.compile(r"^mcp__.*(?:browser|playwright|devtools|cua_repl)", re.I)
+_OPEN_COMMAND = re.compile(
+    r"""(?:^|[;&|\n])\s*(?:&\s*)?(?:"[^"\n]*[/\\]|'[^'\n]*[/\\]|[^\s'";&|]*[/\\])?"""
+    r"""(?:open|xdg-open|start|start-process|invoke-item|explorer|chrome|chromium|msedge|firefox)"""
+    r"""(?:\.exe)?['"]?\s+[^;&|\n]*?(?<![\w:/])file:[/\\]""",
+    re.I,
+)
+_REASON_FILE_PREVIEW = (
+    "已阻擋直接用 file:// 開啟頁面。手動預覽請使用環境允許的 HTTP(S) 預覽入口；"
+    "需要本機預覽時，只對 127.0.0.1 提供核准的網頁產物。"
+    "自動驗收請使用專案文件指定的瀏覽器稽核指令。"
+)
+
+
+def fail(message):
+    sys.stderr.write("collab_hook: " + message + "\n")
+    return 1
+
+
+def emit(text):
+    sys.stdout.buffer.write(text.encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+
+def deny(reason, decision="deny"):
+    emit(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": decision,
+                    "permissionDecisionReason": reason,
+                }
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def git(args, cwd):
+    """跑 git，回傳去尾的 stdout；失敗回傳 None（不吞錯誤：呼叫端依 None 走保守路徑）。"""
+    try:
+        done = subprocess.run(
+            ["git"] + args, cwd=cwd, capture_output=True, text=True, timeout=5,
+            encoding="utf-8", errors="replace",  # 不靠系統碼頁：Windows 上中文路徑會解碼失敗
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return done.stdout.strip()
+
+
+def project_root(cwd):
+    return git(["rev-parse", "--show-toplevel"], cwd) or cwd
+
+
+def rels_to_root(path, cwd, root):
+    """路徑換成相對專案根目錄的正斜線形式清單（在專案外的不列入）。
+
+    兩邊都解析 symlink：git 回傳的是實體路徑，cwd 或檔案路徑若經過 symlink 就會對不上。
+    清單含兩種：「只解析父目錄」（保留最後一段檔名，抓得到直接改受保護檔）與「完整解析」
+    （抓得到受保護檔本身是 symlink 的情況）。
+    """
+    full = path if os.path.isabs(path) else os.path.join(cwd, path)
+    full = os.path.normpath(full)
+    candidates = {
+        os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full)),
+        os.path.realpath(full),
+    }
+    rels = []
+    for candidate in candidates:
+        rel = rel_in_root(candidate, root)
+        if rel is not None:
+            rels.append(rel)
+    return rels
+
+
+def _plain(path):
+    r"""去掉 Windows 的延伸長度前綴（\\?\C:\x → C:\x，\\?\UNC\srv\x → \\srv\x）。realpath 偶爾回傳帶前綴的形式，
+    和不帶前綴的專案根目錄比較時會被當成不同磁碟。"""
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    if path.startswith("\\\\?\\"):
+        return path[4:]
+    return path
+
+
+def rel_in_root(resolved, root):
+    """已解析的絕對路徑換成相對專案根目錄的正斜線形式；在專案外（含不同磁碟）回傳 None。"""
+    try:
+        rel = os.path.relpath(_plain(resolved), _plain(os.path.realpath(root))).replace(os.sep, "/")
+    except ValueError:  # Windows：不同磁碟
+        return None
+    if rel == ".." or rel.startswith("../") or os.path.isabs(rel):
+        return None
+    return rel
+
+
+def is_secret_name(path):
+    base = path.replace("\\", "/").rsplit("/", 1)[-1]
+    return any(p.search(base) for p in SECRET_NAME)
+
+
+def is_rules_file(rel):
+    return rel == "AGENTS.md" or (rel.startswith("docs/procedures/") and rel.endswith(".md"))
+
+
+def protected_reason(rel):
+    if is_rules_file(rel) or rel in CONTRACT_FILES:
+        return GatedEdit((rel,))
+    return None
+
+
+def protected_branches(cwd):
+    names = {"main", "master"}
+    head = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd)
+    if head:
+        names.add(head.split("/", 1)[-1])
+    return names
+
+
+def check_push(command, cwd, allow_push_main):
+    for match in _PUSH.finditer(command):
+        raw = [t.strip("'\")") for t in match.group(2).split()]
+        args, skip = [], False
+        for t in raw:
+            if skip:
+                skip = False
+                continue
+            if not t:
+                continue
+            if _REDIRECT.fullmatch(t):  # `>`、`2>`、`>>` 後面跟的是目標檔
+                skip = not re.search(r"&\d*$", t)
+                continue
+            if re.match(r"\d*[<>]", t):  # `2>/dev/null` 這類目標黏在一起
+                continue
+            if t in _PUSH_OPTS_WITH_VALUE:
+                skip = True
+                continue
+            args.append(t)
+        force = False
+        for t in args:
+            if t in ("--force", "-f", "--mirror") or t.startswith(
+                ("--force-with-lease", "--force-if-includes")
+            ):
+                force = True
+            elif re.fullmatch(r"-[A-Za-z]*f[A-Za-z]*", t):
+                force = True
+            elif t.startswith("+"):
+                force = True
+        if force:
+            return REASON_FORCE
+        if allow_push_main:
+            continue
+        positional = [t for t in args if not t.startswith("-")]
+        refspecs = positional[1:]
+        current = git(["symbolic-ref", "--short", "-q", "HEAD"], cwd)
+        protected = protected_branches(cwd)
+        if "--all" in args:
+            return REASON_PUSH_MAIN
+        if not refspecs:
+            if current is None or current in protected:
+                return REASON_PUSH_MAIN
+            continue
+        for spec in refspecs:
+            dst = spec.split(":", 1)[-1] if ":" in spec else spec
+            if dst.startswith("refs/heads/"):
+                dst = dst[len("refs/heads/"):]
+            if dst == "HEAD":
+                dst = current or "main"
+            if dst in protected:
+                return REASON_PUSH_MAIN
+    return None
+
+
+def _shell_segments(text):
+    """依「沒加引號」的 ; & | ( ) 與換行把指令切成簡單指令，回傳 [[token, ...], ...]，token 已去掉引號。
+    引號沒配成對時回傳 None。不處理 $(...)、反引號、heredoc、變數展開，跳脫字元只認雙引號裡的 \\"。"""
+    segments, tokens, cur, in_token, quote, i = [], [], [], False, None, 0
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == quote:
+                quote = None
+            elif c == "\\" and quote == '"' and text[i + 1:i + 2] == '"':
+                cur.append('"')
+                i += 1
+            else:
+                cur.append(c)
+        elif c in "'\"":
+            quote, in_token = c, True
+        elif c in ";&|()\n":
+            if in_token:
+                tokens.append("".join(cur))
+                cur, in_token = [], False
+            if tokens:
+                segments.append(tokens)
+                tokens = []
+        elif c.isspace():
+            if in_token:
+                tokens.append("".join(cur))
+                cur, in_token = [], False
+        else:
+            cur.append(c)
+            in_token = True
+        i += 1
+    if quote:
+        return None
+    if in_token:
+        tokens.append("".join(cur))
+    if tokens:
+        segments.append(tokens)
+    return segments
+
+
+_OPEN_PROGRAMS = {
+    "open", "xdg-open", "start", "start-process", "invoke-item", "explorer",
+    "chrome", "google-chrome", "chromium", "msedge", "firefox",
+}
+_WRAPPERS = {"sudo", "env", "command", "nohup", "exec", "time", "call", "builtin", "nice"}
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh"}
+_SHELL_PAYLOAD_FLAGS = {"-c", "-lc", "-ic", "-command", "/c", "/k"}
+
+
+def _program_name(token):
+    name = re.split(r"[/\\]", token)[-1].lower()
+    return re.sub(r"\.(exe|com|cmd|bat)$", "", name)
+
+
+def _opens_file_url(command, depth=0):
+    """True＝指令把 file:// 交給開啟程式（open、start、chrome 等）。只看實際的指令與參數，
+    引號裡的文字（rg 'file://'、git commit -m "..."、echo ...）不算；sh -c、cmd /c、powershell -Command 的內容會再解一層。"""
+    segments = _shell_segments(command)
+    if segments is None:  # 引號不成對：無法判斷，退回保守的字面比對
+        return bool(_OPEN_COMMAND.search(command))
+    for tokens in segments:
+        i = 0
+        while i < len(tokens) and (re.match(r"\w+=", tokens[i]) or _program_name(tokens[i]) in _WRAPPERS):
+            i += 1
+        if i >= len(tokens):
+            continue
+        program, args = _program_name(tokens[i]), tokens[i + 1:]
+        if program in _OPEN_PROGRAMS and any(_FILE_URL.search(a) for a in args):
+            return True
+        if program in _SHELLS and depth < 2:
+            for j, a in enumerate(args):
+                if a.lower() in _SHELL_PAYLOAD_FLAGS:
+                    if _opens_file_url(" ".join(args[j + 1:]), depth + 1):
+                        return True
+                    break
+    return False
+
+
+def _strip_prefix(tokens):
+    """去掉開頭的環境變數設定與 sudo、env 等前綴，回傳從程式名稱開始的 token。"""
+    i = 0
+    while i < len(tokens) and (re.match(r"\w+=", tokens[i]) or _program_name(tokens[i]) in _WRAPPERS):
+        i += 1
+    return tokens[i:]
+
+
+def _simple_commands(command, depth=0):
+    """回傳指令裡每個簡單指令的 token（已去前綴）；sh -c、cmd /c、powershell -Command 的內容另外展開。
+    引號不成對回傳 None（呼叫端當成判斷不了，不擋）。"""
+    segments = _shell_segments(command)
+    if segments is None:
+        return None
+    out = []
+    for tokens in segments:
+        tokens = _strip_prefix(tokens)
+        if not tokens:
+            continue
+        out.append(tokens)
+        if _program_name(tokens[0]) in _SHELLS and depth < 2:
+            args = tokens[1:]
+            for j, a in enumerate(args):
+                if a.lower() in _SHELL_PAYLOAD_FLAGS:
+                    out.extend(_simple_commands(" ".join(args[j + 1:]), depth + 1) or [])
+                    break
+    return out
+
+
+def _prog(token):
+    name = _program_name(token)
+    return "python" if re.fullmatch(r"python[\d.]*|py", name) else name
+
+
+def _positional(args):
+    return [a for a in args if not a.startswith("-")]
+
+
+# pytest 這些旗標表示已經縮小範圍
+_PYTEST_FOCUS = ("-k", "-m", "--lf", "--last-failed", "--ff", "--failed-first", "--deselect", "--sw", "--stepwise")
+_FULL_SUITE_LINE = re.compile(r"<!--[ \t]*collab:full-suite:[ \t]*(.+?)[ \t]*-->")
+
+
+def _generic_full_suite(tokens):
+    """不帶範圍的常見全套測試入口。帶路徑、-k、-- 之後的參數等都算已聚焦，不擋。"""
+    prog, args = _prog(tokens[0]), tokens[1:]
+    if prog == "python":
+        if args[:2] != ["-m", "pytest"]:
+            return False
+        prog, args = "pytest", args[2:]
+    if prog in ("pytest", "py.test"):
+        return not _positional(args) and not any(a.startswith(_PYTEST_FOCUS) for a in args)
+    if prog in ("npm", "pnpm", "yarn", "bun"):
+        return "--" not in args and _positional(args) in (["test"], ["t"], ["run", "test"])
+    if prog == "cargo":
+        return "--" not in args and _positional(args) == ["test"]
+    if prog == "go":
+        return _positional(args) == ["test", "./..."]
+    if prog in ("make", "just"):
+        return args == ["test"]
+    return False
+
+
+def listed_full_suites(root):
+    """docs/testing.md 裡 `<!-- collab:full-suite: 指令 -->` 列出的全套指令（每行一個）。"""
+    try:
+        with open(os.path.join(root, "docs", "testing.md"), "rb") as handle:
+            text = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    listed = []
+    for match in _FULL_SUITE_LINE.finditer(text):
+        segments = _shell_segments(match.group(1))
+        tokens = _strip_prefix(segments[0]) if segments else []
+        if tokens:
+            listed.append(tokens)
+    return listed
+
+
+def full_suite_command(commands, root):
+    """回傳第一個會跑全套測試的簡單指令（字串），沒有就回傳 None。清單上的指令：程式相同、非旗標參數完全相同才算。"""
+    listed = None
+    for tokens in commands:
+        if listed is None:
+            listed = listed_full_suites(root)
+        for want in listed:
+            if _prog(tokens[0]) == _prog(want[0]) and _positional(tokens[1:]) == _positional(want[1:]):
+                return " ".join(tokens)
+        if _generic_full_suite(tokens):
+            return " ".join(tokens)
+    return None
+
+
+def _windows_sed(commands):
+    if os.name != "nt":
+        return False
+    for tokens in commands:
+        prog, args = _prog(tokens[0]), tokens[1:]
+        if prog not in ("sed", "perl") or not any("\\" in a for a in args):
+            continue
+        flags = [a for a in args if a.startswith("-") and not a.startswith("--")]
+        if any(re.match(r"-[A-Za-z]*i", a) for a in flags) or (prog == "sed" and any(a.startswith("--in-place") for a in args)):
+            return True
+    return False
+
+
+def check_shell(command, cwd, root, allow_push_main):
+    if _opens_file_url(command):
+        return _REASON_FILE_PREVIEW
+    reason = check_push(command, cwd, allow_push_main)
+    if reason:
+        return reason
+    commands = _simple_commands(command)
+    if not commands:
+        return None
+    suite = full_suite_command(commands, root)
+    if suite:
+        return DenyOnce(REASON_FULL_SUITE.format(command=suite), FULL_SUITE_STORE, suite)
+    if _windows_sed(commands):
+        return DenyOnce(REASON_WINDOWS_SED, SED_STORE, command)
+    return None
+
+
+# 頁面上要輸入的文字，不是導覽目標：欄位名稱符合就不檢查（browser_type 的 text、表單的 value、按鍵 key 等）
+_TEXT_INPUT_KEYS = {"text", "value", "values", "key", "keys"}
+
+
+def contains_file_url(value):
+    if isinstance(value, str):
+        return bool(_FILE_URL.search(value))
+    if isinstance(value, dict):
+        return any(contains_file_url(item) for key, item in value.items() if str(key).lower() not in _TEXT_INPUT_KEYS)
+    if isinstance(value, list):
+        return any(contains_file_url(item) for item in value)
+    return False
+
+
+def check_files(agent, tool_name, tool_input, cwd, root):
+    targets = adapters.file_targets(agent, tool_name, tool_input)
+    gated = set()
+    for action, path in targets:
+        if is_secret_name(path):
+            return REASON_SECRET  # 先看完其他檔：密鑰檔優先於受保護檔
+        if action == "edit":
+            for rel in rels_to_root(path, cwd, root):
+                if protected_reason(rel):
+                    gated.add(rel)
+    if gated:
+        return GatedEdit(sorted(gated))
+    patch = adapters.patch_text(agent, tool_name, tool_input)
+    if patch is not None and not targets:
+        # 解析不到檔案標頭：不依賴 patch 格式，改用整段文字保守比對，一律擋下。
+        if any(is_secret_name(w) for w in _WORD.findall(patch)):
+            return REASON_SECRET
+        named = [p for p in ("AGENTS.md", "docs/procedures/") + CONTRACT_FILES if p in patch]
+        if named:
+            return REASON_PATCH_UNPARSED.format(path="、".join(named))
+    return None
+
+
+def state_problems(raw, text):
+    """STATE.md 不符模板的地方（續做方向會因此讀錯）。回傳說明清單，沒問題就是空清單。"""
+    problems = []
+    if len(raw) > STATE_MAX_BYTES:
+        problems.append("STATE.md 有 %d bytes，超過 6 KiB 上限：把非現行的內容移走" % len(raw))
+    parts = re.split(r"^## (.+?)[ \t]*$", text.replace("\r\n", "\n"), flags=re.M)
+    headings = parts[1::2]
+    for name in STATE_SECTIONS:
+        count = headings.count(name)
+        if count != 1:
+            problems.append("STATE.md 需要剛好一個〈%s〉，現在有 %d 個" % (name, count))
+        elif not parts[2 + 2 * headings.index(name)].strip():
+            problems.append("STATE.md〈%s〉是空的" % name)
+    return problems
+
+
+def doc_rel(root, name):
+    """專案文件（STATE.md、QUESTIONS.md、ROADMAP.md 等）的相對路徑：.collab-kit-manifest 記 layout=docs 時在 docs/ 底下。"""
+    try:
+        with open(os.path.join(root, ".collab-kit-manifest"), encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if line.startswith("# option:") and "layout=docs" in line.split():
+                    return "docs/" + name
+    except OSError:
+        pass
+    return name
+
+
+def state_text(root):
+    path = os.path.join(root, doc_rel(root, "STATE.md"))
+    if not os.path.isfile(path):
+        return ""
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    text = raw.decode("utf-8-sig", "replace")
+    problems = state_problems(raw, text)
+    note = ""
+    if len(text) > STATE_MAX_CHARS:
+        text = text[:STATE_MAX_CHARS]
+        note = "\n\n（STATE.md 超過 %d 字元，上面只注入前段；請自行讀取完整檔案）" % STATE_MAX_CHARS
+    if problems:
+        note += "\n\n【STATE.md 需要修】" + "；".join(problems) + "。續做方向可能不準，先向 user 回報，不要猜下一步。"
+    return "【STATE.md：開工自動注入。當輪 user 明確要求優先；〈下一步〉是續做參考，不授權自動開工】\n" + text + note + "\n"
+
+
+QUESTION_HEADING = re.compile(r"^##[ \t]+(Q\d+\b.*?)[ \t]*$", re.M)
+_FENCE_BLOCK = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[ \t]*$", re.M | re.S)
+QUESTIONS_SHOWN = 30
+QUESTIONS_NOTE = (
+    "開始本輪任務前，先用內建問答工具（一次問不完就分批）把上面每一題都問完，"
+    "與本輪任務無關的題也要問。問之前讀 QUESTIONS.md 的原題與相關檔案，照 docs/procedures/questions.md〈要問 user 時〉"
+    "寫出選項、影響與推薦。user 答了：照該程序搬走答案並刪題；與本輪任務無關的答案排進之後的工作"
+    "（ROADMAP.md 或 DECISIONS.md），不在本輪做。user 沒答的題留在檔案，下次開工再問。\n"
+)
+
+
+def unanswered_titles(root):
+    """QUESTIONS.md 的未答題標題（`## Q<編號>` 開頭，略過 code fence 裡的範例）。"""
+    path = os.path.join(root, doc_rel(root, "QUESTIONS.md"))
+    if not os.path.isfile(path):
+        return []
+    with open(path, "rb") as handle:
+        text = handle.read().decode("utf-8-sig", "replace").replace("\r\n", "\n")
+    return QUESTION_HEADING.findall(_FENCE_BLOCK.sub("", text))
+
+
+def questions_text(root, titles):
+    """開工注入的未答題清單與提問要求；沒有題就回傳空字串。"""
+    if not titles:
+        return ""
+    shown = "".join("- %s\n" % t for t in titles[:QUESTIONS_SHOWN])
+    if len(titles) > QUESTIONS_SHOWN:
+        shown += "- ……其餘 %d 題見 QUESTIONS.md\n" % (len(titles) - QUESTIONS_SHOWN)
+    return "【QUESTIONS.md 有 %d 題未答：開工自動注入】\n%s%s" % (len(titles), shown, QUESTIONS_NOTE)
+
+
+def session_start(agent, data, root):
+    parts = []
+    if agent == "codex":  # Claude 已經由 CLAUDE.md 的 @STATE.md 載入
+        parts.append(state_text(root))
+    if data.get("source") != "compact":  # 壓縮上下文是同一輪的延續，不重新要求提問
+        titles = unanswered_titles(root)
+        parts.append(questions_text(root, titles))
+        try:
+            mark_questions_shown(data, root, titles[:QUESTIONS_SHOWN])  # 只有列出名稱的題算已列給 user
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+            sys.stderr.write("collab_hook: 已注入的題沒有記下（%s），Stop 可能再提醒一次同樣的題\n" % exc)
+    text = "\n".join(p for p in parts if p)
+    if text:
+        emit(text)
+    try:
+        save_baseline(data, root)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        sys.stderr.write("collab_hook: 開工基線沒有記下（%s），Stop 不會比對 shell 改的檔與 ROADMAP\n" % exc)
+    return 0
+
+
+# ---- 結束前提問（SessionStart 記下已列過的題、Stop 列出本 session 新出現的題）----
+QUESTIONS_STORE = "collab-questions"
+REMINDER_QUESTIONS = (
+    "QUESTIONS.md 有本 session 還沒列給 user 的未答題：{titles}。結束這一輪前，用內建問答工具把它們一次問完"
+    "（與本輪無關的也問）；本輪已經用問答工具問過就不必重問，直接結束。user 答了：照 docs/procedures/questions.md"
+    " 搬走答案並刪題；能在本輪做的（例如 user 同意改受保護檔）本輪做完，與本輪無關的排進之後的工作。"
+)
+
+
+def load_shown(path):
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8") as handle:
+        shown = json.load(handle)
+    if not isinstance(shown, list):
+        raise ValueError("已列過的題紀錄不是清單")
+    return shown
+
+
+def mark_questions_shown(data, root, titles):
+    session_id = data.get("session_id")
+    if not titles or not isinstance(session_id, str) or not session_id or git(["rev-parse", "--git-dir"], root) is None:
+        return
+    path = store_path(root, QUESTIONS_STORE, session_id)
+    shown = load_shown(path)
+    write_atomic(path, json.dumps(sorted(set(shown) | set(titles)), ensure_ascii=False))
+
+
+def questions_reminder(root, session_id):
+    """本 session 開工注入或上次提醒都沒列過的未答題；每題同一 session 只提醒一次。"""
+    titles = unanswered_titles(root)
+    if not titles:
+        return []
+    path = store_path(root, QUESTIONS_STORE, session_id)
+    shown = set(load_shown(path))
+    new = [t for t in titles if t not in shown]
+    if not new:
+        return []
+    write_atomic(path, json.dumps(sorted(shown | set(new)), ensure_ascii=False))
+    return [REMINDER_QUESTIONS.format(titles=shown_list(new))]
+
+
+# ---- 開工基線（SessionStart 記、Stop 比對）----
+BASELINE_STORE = "collab-baseline"
+REMINDER_OTHERS = (
+    "開工後這些檔變成未提交（可能是 shell 指令改的，也可能是別的 session 改的）：{files}。"
+    "是本輪改的就一起照 docs/procedures/close-round.md 收尾；不是本輪改的不要動。"
+)
+REMINDER_ROADMAP = (
+    "本 session 開工後 ROADMAP 新增了：{lines}。逐條確認：不做會讓本輪交付不正確或不完整、"
+    "或與本輪直接相關且做得到的，本輪做完；留下的在回報寫出為什麼本輪不做。"
+)
+
+
+def store_path(root, store, key):
+    return os.path.join(git_dir_path(root, store), hashlib.sha1(key.encode("utf-8")).hexdigest())
+
+
+def write_atomic(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+    os.replace(tmp, path)
+
+
+def dirty_paths(root):
+    # --no-optional-locks：其他 session 共用這份工作樹，一般的 status 可能搶 index 鎖
+    status = git_out(["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"], root)
+    return sorted({item[3:] for item in status.split("\0") if item})
+
+
+def save_baseline(data, root):
+    """同一 session 只記第一次：之後的 resume、clear、compact 都沿用開工時的基線。"""
+    session_id = data.get("session_id")
+    if not isinstance(session_id, str) or not session_id or git(["rev-parse", "--git-dir"], root) is None:
+        return
+    path = store_path(root, BASELINE_STORE, session_id)
+    if os.path.exists(path):
+        return
+    head = git(["rev-parse", "-q", "--verify", "HEAD"], root) or ""
+    write_atomic(path, json.dumps({"head": head, "dirty": dirty_paths(root)}, ensure_ascii=False))
+
+
+def baseline_reminders(root, session_id, left):
+    """開工後才變成未提交、又不在檔案工具紀錄裡的檔，以及開工後 ROADMAP 新增的行。同樣內容只提醒一次。"""
+    path = store_path(root, BASELINE_STORE, session_id)
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as handle:
+            base = json.load(handle)
+        before, head = set(map(os.path.normcase, base["dirty"])), base["head"]
+    except (ValueError, KeyError, TypeError) as exc:
+        sys.stderr.write("collab_hook: 開工基線壞掉（%s），略過比對\n" % exc)
+        return []
+    known = before | set(map(os.path.normcase, left))
+    others = [p for p in dirty_paths(root) if os.path.normcase(p) not in known]
+    added = []
+    if head:
+        diff = git_out(["diff", "--no-color", "--no-ext-diff", "-U0", head, "--",
+                        doc_rel(root, "ROADMAP.md"), doc_rel(root, "ROADMAP")], root)
+        added = [l[1:].strip() for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++") and l[1:].strip()]
+    if not others and not added:
+        return []
+    signature = hashlib.sha1(json.dumps([others, added], ensure_ascii=False).encode("utf-8")).hexdigest()
+    seen = path + ".notified"
+    if os.path.isfile(seen):
+        with open(seen, encoding="utf-8") as handle:
+            if handle.read().strip() == signature:
+                return []
+    write_atomic(seen, signature)
+    notes = []
+    if others:
+        notes.append(REMINDER_OTHERS.format(files=shown_list(others)))
+    if added:
+        lines = ["「%s」" % (l if len(l) <= 80 else l[:80] + "…") for l in added]
+        notes.append(REMINDER_ROADMAP.format(lines=shown_list(lines, sep="")))
+    return notes
+
+
+def shown_list(items, sep="、"):
+    return sep.join(items[:SHOWN]) + ("等共 %d 個" % len(items) if len(items) > SHOWN else "")
+
+
+# ---- 成功方法候選（PostToolUse 記、冷審查判斷）----
+RECIPE_STORE = "collab-recipes"
+FAILURE_STORE = "collab-last-failure"
+_TRIVIAL_PROGRAMS = {"cd", "pushd", "popd", "echo", "printf", "export", "set", "true", "false", ":", "source", ".", "sleep"}
+
+
+def main_program(command):
+    """指令裡第一個有意義的程式名稱（略過 cd、echo 等與外層 shell）；判斷不了回傳 None。"""
+    for tokens in _simple_commands(command) or []:
+        prog = _prog(tokens[0])
+        if prog and prog not in _TRIVIAL_PROGRAMS and prog not in _SHELLS:
+            return prog
+    return None
+
+
+def git_dir_path(root, store):
+    base = git_out(["rev-parse", "--git-path", store], root).strip()
+    return base if os.path.isabs(base) else os.path.join(root, base)
+
+
+def record_recipe(agent, data, root):
+    session_id = data.get("session_id")
+    if not isinstance(session_id, str) or not session_id:
+        return 0
+    command = adapters.shell_command(agent, data.get("tool_name") or "", data.get("tool_input"))
+    code = adapters.exit_code(agent, data.get("tool_response"))
+    if command is None or code is None:
+        return 0
+    prog = main_program(command)
+    if prog is None:
+        return 0
+    failure = store_path(root, FAILURE_STORE, session_id + "\n" + prog)
+    if code != 0:
+        write_atomic(failure, json.dumps({"command": command, "exit_code": code}, ensure_ascii=False))
+        return 0
+    if not os.path.isfile(failure):
+        return 0
+    with open(failure, encoding="utf-8") as handle:
+        failed = json.load(handle)
+    os.remove(failure)
+    if not isinstance(failed, dict) or failed.get("command") == command:  # 原指令重跑成功：沒有學到新方法
+        return 0
+    record = {"time": time.strftime("%Y-%m-%d %H:%M:%S %z"), "agent": agent, "platform": sys.platform, "program": prog,
+              "failed": failed.get("command"), "failed_exit_code": failed.get("exit_code"), "succeeded": command}
+    text = json.dumps(record, ensure_ascii=False, indent=1)
+    name = hashlib.sha1((session_id + "\n" + text).encode("utf-8")).hexdigest()[:16] + ".json"
+    write_atomic(os.path.join(git_dir_path(root, RECIPE_STORE), name), text)
+    return 0
+
+
+def post_tool_use(agent, data, root):
+    record_edits(agent, data, root)
+    try:
+        record_recipe(agent, data, root)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        sys.stderr.write("collab_hook: 成功方法候選沒有記下（%s）\n" % exc)
+    return 0
+
+
+# ---- 收尾提醒（PostToolUse 記錄、Stop 檢查）----
+
+
+def git_out(args, root):
+    """跑 git 並回傳原樣 stdout；失敗就丟例外，由 main 以結束碼 1 收場（不擋人）。"""
+    done = subprocess.run(
+        ["git", "-C", root] + args, capture_output=True, timeout=20
+    )
+    if done.returncode != 0:
+        raise RuntimeError("git %s 失敗：%s" % (" ".join(args[:2]), done.stderr.decode("utf-8", "replace").strip()))
+    return done.stdout.decode("utf-8", "replace")
+
+
+def close_round_store(root, session_id):
+    return store_path(root, STORE, session_id)
+
+
+def record_edits(agent, data, root):
+    """每個改過的路徑一筆紀錄，四行：編輯當下 HEAD 與各分支指向的 commit、編輯留下的 blob、
+    當時 git 有沒有追蹤這個路徑、相對專案根目錄的路徑。"""
+    session_id = data.get("session_id")
+    if not isinstance(session_id, str) or not session_id:
+        return 0
+    cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else root
+    targets = [p for action, p in adapters.file_targets(agent, data.get("tool_name") or "", data.get("tool_input")) if action == "edit"]
+    if not targets:
+        return 0
+    store = close_round_store(root, session_id)
+    for path in targets:
+        full = os.path.normpath(path if os.path.isabs(path) else os.path.join(cwd, path))
+        full = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
+        rel = rel_in_root(full, root)
+        if rel is None:
+            continue
+        tips = git_out(["rev-parse", "HEAD"], root) + git_out(
+            ["for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes"], root
+        )
+        fields = (
+            " ".join(sorted(set(tips.split()))),
+            # 用 git 自己算的 blob，換行轉換等過濾器和 git add 時一致
+            git_out(["hash-object", "--", rel], root).strip() if os.path.isfile(full) else NO_FILE,
+            "tracked" if git_out(["--literal-pathspecs", "ls-files", "--", rel], root).strip() else "untracked",
+            rel,
+        )
+        os.makedirs(store, exist_ok=True)
+        name = hashlib.sha1(rel.encode("utf-8")).hexdigest()
+        with open(os.path.join(store, name), "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("\n".join(fields))
+    return 0
+
+
+def edit_committed(root, tips, version, tracking, rel):
+    """編輯之後做的 commit 有沒有收下這次編輯留下的版本。「之後」＝編輯當下沒有任何分支摸得到。
+    只是近似：之後 fetch 或 reset 帶進來的舊 commit 也算；目前 HEAD 摸不到的 commit 不算。
+    編輯當下 git 有追蹤的路徑被刪掉並提交也算（shell 刪檔不會被記錄）。"""
+    wanted = {version, NO_FILE} if tracking == "tracked" else {version}
+    # -m：否則 merge commit 不列檔案，而解完衝突的版本只存在那裡
+    changes = git_out(
+        ["--literal-pathspecs", "log", "--ignore-missing", "-m", "--raw", "--no-abbrev", "--no-renames",
+         "--format=", "HEAD", "--not"] + tips.split() + ["--", rel],
+        root,
+    )
+    return any(line.split()[3] in wanted for line in changes.splitlines() if line.startswith(":"))
+
+
+def uncommitted_edits(root, store):
+    """紀錄裡 git status 仍顯示、且最後一次編輯沒被任何 commit 收下的檔。其餘紀錄刪掉：
+    之後的改動算別人的。"""
+    if not os.path.isdir(store):
+        return []
+    entries = [os.path.join(store, n) for n in os.listdir(store)]
+    if not entries:
+        return []
+    dirty = set(map(os.path.normcase, dirty_paths(root)))
+    left = []
+    for entry in entries:
+        with open(entry, encoding="utf-8") as handle:
+            fields = handle.read().split("\n", 3)
+        if len(fields) == 4 and os.path.normcase(fields[3]) in dirty and not edit_committed(root, *fields):
+            left.append(fields[3])
+        else:
+            os.unlink(entry)
+    return sorted(left)
+
+
+def stop(data, root):
+    reply = {}
+    session_id = data.get("session_id")
+    if isinstance(session_id, str) and session_id:
+        left = uncommitted_edits(root, close_round_store(root, session_id))
+        if not data.get("stop_hook_active") and not data.get("background_tasks"):
+            notes = [REMINDER.format(files=shown_list(left))] if left else []
+            try:
+                notes += baseline_reminders(root, session_id, left)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                sys.stderr.write("collab_hook: 開工基線比對失敗（%s），只做檔案工具的收尾提醒\n" % exc)
+            try:
+                notes += questions_reminder(root, session_id)
+            except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+                sys.stderr.write("collab_hook: 未答題比對失敗（%s），略過結束前提問\n" % exc)
+            if notes:
+                reply = {"decision": "block", "reason": "\n".join(notes)}
+    emit(json.dumps(reply, ensure_ascii=False))  # Codex 的 Stop 即使放行也要 JSON
+    return 0
+
+
+def count_attempt(root, store, key):
+    """這個 key 的嘗試次數加一並回傳（含這次）。紀錄放在 git 目錄下；讀寫失敗或內容壞掉就丟例外。"""
+    base = git(["rev-parse", "--git-path", store], root)
+    if not base:
+        raise OSError("找不到 git 目錄")
+    if not os.path.isabs(base):
+        base = os.path.join(root, base)
+    path = os.path.join(base, hashlib.sha1(key.encode("utf-8")).hexdigest())
+    count = 0
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as handle:
+            count = int(handle.read().strip())  # 壞掉就丟 ValueError
+        if count < 1:
+            raise ValueError("次數紀錄不合理：%d" % count)
+    os.makedirs(base, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(str(count + 1))
+    return count + 1
+
+
+def gated_edit(agent, data, root, rels):
+    """受保護檔。第 1 次擋下：規則檔要 agent 重想位置，契約檔要 agent 確認 user 已批准；
+    第 2 次 Claude 交給 user（ask），Codex 擋下要 agent 問 user；Codex 第 3 次起放行（user 已在問答裡同意）。
+    Claude 第 2 次起每次都 ask。key＝session＋檔案清單：每個檔各自計數，user 對 AGENTS.md 的同意不會順帶放行程序檔。"""
+    rules = [r for r in rels if is_rules_file(r)]
+    contracts = [r for r in rels if not is_rules_file(r)]
+    tail = DEFER.format(proposal=PROPOSAL_CONTRACT.format(path="、".join(contracts)) if contracts else "")
+    session = data.get("session_id") or data.get("transcript_path") or "no-session"
+    if not isinstance(session, str):
+        session = "no-session"
+    try:
+        attempts = count_attempt(root, RULES_STORE, session + "\n" + "\n".join(rels))
+    except (OSError, ValueError) as exc:
+        sys.stderr.write("collab_hook: 受保護檔次數紀錄無法使用（%s），照舊擋下\n" % exc)
+        return deny(REASON_GATE_BROKEN.format(path="、".join(rels)) + tail)
+    if attempts == 1:
+        first = (REASON_RULES_FIRST.format(path="、".join(rules)) if rules else "") + (
+            REASON_CONTRACT_FIRST.format(path="、".join(contracts)) if contracts else "")
+        return deny(first + tail)
+    why = "；".join(
+        ([REASON_RULES_WHY.format(path="、".join(rules))] if rules else [])
+        + ([REASON_CONTRACT_WHY.format(path="、".join(contracts))] if contracts else [])
+    )
+    if agent == "claude":
+        return deny("要改受保護的檔：" + why + "。" + CLAUDE_GATE_TAIL, decision="ask")
+    if attempts == 2:
+        return deny("要改受保護的檔：" + why + "。" + REASON_GATE_CODEX + tail)
+    return 0
+
+
+def deny_once(data, root, reason):
+    """同一 session、同一個 key 只擋第 1 次。沒有 session 或紀錄無法使用時放行（只是提醒）。"""
+    session = data.get("session_id")
+    if not isinstance(session, str) or not session:
+        return 0
+    try:
+        attempts = count_attempt(root, reason.store, session + "\n" + reason.key)
+    except (OSError, ValueError) as exc:
+        sys.stderr.write("collab_hook: 提醒的次數紀錄無法使用（%s），放行\n" % exc)
+        return 0
+    return deny(str(reason)) if attempts == 1 else 0
+
+
+def pre_tool_use(agent, data, root, allow_push_main):
+    tool_name = data.get("tool_name") or ""
+    tool_input = data.get("tool_input")
+    cwd = data.get("cwd") or root
+    command = adapters.shell_command(agent, tool_name, tool_input)
+    if command is not None:
+        reason = check_shell(command, cwd, root, allow_push_main)
+    elif _BROWSER_TOOL.match(tool_name) and contains_file_url(tool_input):
+        reason = _REASON_FILE_PREVIEW
+    else:
+        reason = check_files(agent, tool_name, tool_input, cwd, root)
+    if isinstance(reason, GatedEdit):
+        return gated_edit(agent, data, root, list(reason))
+    if isinstance(reason, DenyOnce):
+        return deny_once(data, root, reason)
+    if isinstance(reason, AskUser):
+        if agent == "claude":
+            return deny(reason + CLAUDE_ASK_TAIL, decision="ask")
+        return deny(reason + reason.codex_tail)
+    if reason:
+        return deny(reason)
+    return 0
+
+
+def parse_args(argv):
+    agent, allow = None, False
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--agent" and i + 1 < len(argv):
+            agent = argv[i + 1]
+            i += 2
+        elif argv[i] == "--allow-push-main":
+            allow = True
+            i += 1
+        else:
+            return None, False, "未知參數：%s" % argv[i]
+    if agent not in AGENTS:
+        return None, False, "--agent 必須是 %s" % " 或 ".join(AGENTS)
+    return agent, allow, None
+
+
+HEARTBEAT_STORE = "collab-heartbeat"
+
+
+def heartbeat(root, agent, event):
+    if git(["rev-parse", "--git-dir"], root) is None:
+        return
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S %z")
+    write_atomic(os.path.join(git_dir_path(root, HEARTBEAT_STORE), agent), "%s %s\n" % (stamp, event))
+
+
+def health(argv):
+    project = os.getcwd()
+    if argv[:1] == ["--project"] and len(argv) == 2:
+        project = argv[1]
+    elif argv:
+        return fail("--health 只接受 --project DIR")
+    root = git(["rev-parse", "--show-toplevel"], project)
+    if root is None:
+        return fail("%s 不是 git 專案" % project)
+    base = git_dir_path(root, HEARTBEAT_STORE)
+    for agent in AGENTS:
+        path = os.path.join(base, agent)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                emit("%s：最後觸發 %s" % (agent, handle.read().strip()))
+        else:
+            emit("%s：未觸發（沒裝、沒被信任或還沒開過 session）" % agent)
+    return 0
+
+
+def main(argv):
+    if argv[:1] == ["--health"]:
+        return health(argv[1:])
+    agent, allow_push_main, error = parse_args(argv)
+    if error:
+        return fail(error)
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    except (ValueError, OSError) as exc:
+        return fail("stdin 不是有效的 JSON：%s" % exc)
+    if not isinstance(data, dict):
+        return fail("stdin 的 JSON 不是物件")
+    cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else os.getcwd()
+    root = project_root(cwd)
+    event = data.get("hook_event_name")
+    try:
+        heartbeat(root, agent, event if isinstance(event, str) else "?")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        sys.stderr.write("collab_hook: 心跳沒有記下（%s）\n" % exc)
+    if event == "SessionStart":
+        return session_start(agent, data, root)
+    if event == "PreToolUse":
+        return pre_tool_use(agent, data, root, allow_push_main)
+    if event == "PostToolUse":
+        return post_tool_use(agent, data, root)
+    if event == "Stop":
+        return stop(data, root)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Exception as exc:  # 非預期錯誤：說明原因並以 1 結束，不能變成 2（阻擋）
+        sys.exit(fail("非預期錯誤：%r" % (exc,)))

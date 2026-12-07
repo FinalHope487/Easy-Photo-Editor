@@ -1,0 +1,55 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'f=\"$(git rev-parse --show-toplevel 2>/dev/null)/tools/hooks/collab_hook.py\"; [ -f \"$f\" ] || { echo \"collab hook: 找不到 $f\" >&2; exit 1; }; exec python3 \"$f\" --agent codex'",
+            "timeout": 10,
+            "statusMessage": "載入 STATE.md 與待答問題",
+            "additionalContextLimit": 6000
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(?:Bash|PowerShell|apply_patch|mcp__.*(?:browser|playwright|devtools|cua_repl).*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'f=\"$(git rev-parse --show-toplevel 2>/dev/null)/tools/hooks/collab_hook.py\"; [ -f \"$f\" ] || { echo \"collab hook: 找不到 $f\" >&2; exit 1; }; exec python3 \"$f\" --agent codex'",
+            "timeout": 10,
+            "statusMessage": "檢查 collab 規則"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(?:apply_patch|Bash|PowerShell)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'f=\"$(git rev-parse --show-toplevel 2>/dev/null)/tools/hooks/collab_hook.py\"; [ -f \"$f\" ] || { echo \"collab hook: 找不到 $f\" >&2; exit 1; }; exec python3 \"$f\" --agent codex'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'f=\"$(git rev-parse --show-toplevel 2>/dev/null)/tools/hooks/collab_hook.py\"; [ -f \"$f\" ] || { echo \"collab hook: 找不到 $f\" >&2; exit 1; }; exec python3 \"$f\" --agent codex'",
+            "timeout": 30,
+            "statusMessage": "檢查是否還有沒 commit 的改動"
+          }
+        ]
+      }
+    ]
+  }
+}

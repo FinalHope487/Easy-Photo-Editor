@@ -1,0 +1,14 @@
+# collab-kit-init 安裝清單：kit 擁有、每次整份覆寫的檔（md5，去 CR）。專案不要改這個檔
+# option: hooks=1 design=1 allow-push-main=0 layout=root
+90efeb1893d6384b64b7d0395fe0c16e  .collab-kit-version
+b8acaf83b2c87f7148b834f89859653d  AGENTS.md
+66ab4f9c09c69eba33f02b4e602c8637  docs/procedures/chores.md
+c1d37cc654230bc4e594dde7d7f004bd  docs/procedures/close-round.md
+761dfd91bdf09a3ae32b3149ad4775a1  docs/procedures/data-format.md
+bf49dc1e757c1d1b456afbdaad9876c2  docs/procedures/delegation.md
+2bc538af4e56e96c3f4e96627f7df12e  docs/procedures/questions.md
+8146e10c290a7df4b75ee3f10146ed90  docs/procedures/verification.md
+519114f5ae586275a0b4b6c6f96ffb19  docs/procedures/workflow.md
+1294b85a8a2f42e3c4a4bd8e619a9e83  tools/hooks/collab_adapters.py
+d4fd44b53eb45a76ba8d8e86e38fa91d  tools/hooks/collab_hook.py
+c23aa6609b07b411bef7deb375706997  tools/hooks/doc_check.py
