@@ -5,6 +5,7 @@
     collab_hook.py --agent claude|codex [--allow-push-main]
 健康檢查（人或 agent 手動跑，不讀 stdin）：
     collab_hook.py --health [--project DIR]
+    collab_hook.py --skip-update <commit> [--project DIR]
     印出兩個 agent 各自最後一次實際觸發 hook 的時間與事件；從沒觸發過印「未觸發」。
     每次 hook 執行都會把時間寫進 git 目錄的 `collab-heartbeat/<agent>`（寫不進去不影響護欄）
 
@@ -21,11 +22,11 @@
                 記進 git 目錄（`git rev-parse --git-path collab-close-round`），不寫工作樹。
                 shell 工具（Bash／PowerShell）：同一 session 同一程式先失敗、後用不同指令成功時，記一筆
                 「成功方法」候選到 git 目錄的 `collab-recipes/`（只記指令、平台與時間，不存輸出），
-                等冷審查一起判斷要不要寫進 docs/troubleshooting.md。拿不到結束碼的平台不記（欄位未實機驗證）
+                等專項整理時判斷要不要寫進 docs/troubleshooting.md。拿不到結束碼的平台不記（欄位未實機驗證）
   Stop          本 session 用檔案工具改過、還沒 commit 的檔還在，就擋一次結束回合，提醒照
-                docs/procedures/close-round.md 收尾。有開工基線時另外列出：開工後才變成未提交的其他檔
-                （shell 或別的 session 改的），以及開工後 ROADMAP.md、ROADMAP/ 新增的行（要 agent 確認是否本輪該做）；
-                這兩項同樣內容只提醒一次。QUESTIONS.md 有本 session 開工注入或先前提醒都沒列過的未答題時，
+                docs/procedures/close-round.md 收尾；同一批編輯只提醒一次，再改過才再提醒。
+                開工後才變成未提交的其他檔（shell 或別的 session 改的），以及開工後 ROADMAP.md、ROADMAP/ 新增的行，
+                只在本來就要擋時順便列出，不單獨擋：它們多半不是本輪的事，為此續跑一次只是浪費額度。QUESTIONS.md 有本 session 開工注入或先前提醒都沒列過的未答題時，
                 也擋一次，要 agent 在結束前用內建問答工具問完（每題同一 session 只提醒一次）。只提醒，不 commit、不 push。
                 stop_hook_active（已續跑過一次）或 background_tasks（只是暫停等背景工作）時不擋
   PreToolUse    - Bash／PowerShell：
@@ -63,6 +64,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.dont_write_bytecode = True
@@ -669,6 +671,92 @@ def questions_text(root, titles):
     return "【QUESTIONS.md 有 %d 題未答：開工自動注入】\n%s%s" % (len(titles), shown, QUESTIONS_NOTE)
 
 
+# ---- kit 新版偵測（SessionStart 問上游；「略過此版本」記在 git 目錄）----
+UPDATE_SKIP_STORE = "collab-kit-skip"
+KIT_SOURCE_STORE = "collab-kit-source"  # install.sh 寫的本機 kit 路徑
+UPSTREAM_TIMEOUT = 4  # 秒；SessionStart 整支 hook 的上限是 10 秒
+REMINDER_UPDATE = (
+    "collab kit 上游有新版本（{url}）：目前裝的是 {installed}，上游是 {latest}。"
+    "處理本輪第一個要求前，先用內建問答工具問 user 要不要安裝，三個選項：「安裝」「稍後」「略過此版本」；"
+    "沒有問答工具或沒有人能回答就略過，不要自己安裝。\n"
+    "- 安裝：{source}，執行 `git -C <kit> pull --ff-only`，再照 <kit>/skills/collab-kit-init/SKILL.md 的重裝步驟"
+    "（先跑 plan.py）安裝到這個專案；pull 失敗就停下回報。\n"
+    "- 稍後：什麼都不做，下個 session 會再問。\n"
+    "- 略過此版本：執行 `python3 tools/hooks/collab_hook.py --skip-update {commit}`。"
+)
+
+
+def installed_kit(root):
+    """安裝清單記的（commit, 上游網址）；沒記回傳 None。"""
+    path = os.path.join(root, ".collab-kit-manifest")
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            match = re.match(r"# kit: ([0-9a-f]{40}) (\S.*)$", line.rstrip("\r\n"))
+            if match:
+                return match.group(1), match.group(2)
+    return None
+
+
+def upstream_head(url):
+    """上游預設分支的 commit；連不上、逾時或要輸入帳密都回傳 None。"""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
+    env.setdefault("GIT_SSH_COMMAND", "ssh -oBatchMode=yes")
+    # 輸出寫暫存檔：逾時只砍得掉 git 本身，用 pipe 會被還沒結束的子程序卡住
+    with tempfile.TemporaryFile() as out:
+        try:
+            done = subprocess.run(
+                ["git", "ls-remote", "--", url, "HEAD"], env=env, stdin=subprocess.DEVNULL,
+                stdout=out, stderr=subprocess.DEVNULL, timeout=UPSTREAM_TIMEOUT,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        out.seek(0)
+        words = out.read().decode("ascii", "replace").split()
+    return words[0] if done.returncode == 0 and words else None
+
+
+def stored_line(root, store):
+    if git(["rev-parse", "--git-dir"], root) is None:
+        return ""
+    path = git_dir_path(root, store)
+    if not os.path.isfile(path):
+        return ""
+    with open(path, encoding="utf-8") as handle:
+        return handle.readline().strip()
+
+
+def update_text(root):
+    kit = installed_kit(root)
+    if kit is None:
+        return ""
+    installed, url = kit
+    latest = upstream_head(url)
+    if latest is None or latest == installed or latest == stored_line(root, UPDATE_SKIP_STORE):
+        return ""
+    source = stored_line(root, KIT_SOURCE_STORE)
+    if source and os.path.isdir(source):
+        # 本機 kit 有兩個 commit 時才判得出來：上游較舊（本機還沒 push），或差異沒動到會安裝的內容
+        if git(["merge-base", "--is-ancestor", latest, installed], source) is not None:
+            return ""
+        if git(["diff", "--quiet", installed, latest, "--", "skills"], source) is not None:
+            return ""
+        where = "本機 kit 在 %s（下面的 <kit>）" % source
+    else:
+        where = "先找到本機的 collab-kit-init（下面的 <kit>；沒有就問 user 要 clone 到哪裡）"
+    return REMINDER_UPDATE.format(url=url, installed=installed[:7], latest=latest[:7], commit=latest, source=where)
+
+
+def skip_update(argv):
+    if not argv or not re.match(r"[0-9a-f]{40}$", argv[0]) or argv[1:] and (argv[1] != "--project" or len(argv) != 3):
+        return fail("用法：--skip-update <40 碼 commit> [--project DIR]")
+    root = project_root(argv[2] if argv[1:] else os.getcwd())
+    write_atomic(git_dir_path(root, UPDATE_SKIP_STORE), argv[0] + "\n")
+    emit("已略過 kit 版本 %s；上游再有更新的版本才會再問。\n" % argv[0][:7])
+    return 0
+
+
 def session_start(agent, data, root):
     parts = []
     if agent == "codex":  # Claude 已經由 CLAUDE.md 的 @STATE.md 載入
@@ -680,6 +768,10 @@ def session_start(agent, data, root):
             mark_questions_shown(data, root, titles[:QUESTIONS_SHOWN])  # 只有列出名稱的題算已列給 user
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
             sys.stderr.write("collab_hook: 已注入的題沒有記下（%s），Stop 可能再提醒一次同樣的題\n" % exc)
+        try:
+            parts.append(update_text(root))
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+            sys.stderr.write("collab_hook: 沒有檢查 kit 新版本（%s）\n" % exc)
     text = "\n".join(p for p in parts if p)
     if text:
         emit(text)
@@ -815,7 +907,7 @@ def shown_list(items, sep="、"):
     return sep.join(items[:SHOWN]) + ("等共 %d 個" % len(items) if len(items) > SHOWN else "")
 
 
-# ---- 成功方法候選（PostToolUse 記、冷審查判斷）----
+# ---- 成功方法候選（PostToolUse 記、專項整理時判斷）----
 RECIPE_STORE = "collab-recipes"
 FAILURE_STORE = "collab-last-failure"
 _TRIVIAL_PROGRAMS = {"cd", "pushd", "popd", "echo", "printf", "export", "set", "true", "false", ":", "source", ".", "sleep"}
@@ -959,22 +1051,37 @@ def uncommitted_edits(root, store):
     return sorted(left)
 
 
+def new_edits(root, session_id, store, left):
+    """left 裡有上次提醒之後才編輯過的檔時為真，並記下這次提醒過的內容。"""
+    if not left:
+        return False
+    marks = []
+    for name in sorted(os.listdir(store)):
+        with open(os.path.join(store, name), encoding="utf-8") as handle:
+            marks.append(handle.read())
+    path = store_path(root, BASELINE_STORE, session_id) + ".edits"
+    old = load_shown(path) if os.path.isfile(path) else []
+    write_atomic(path, json.dumps(marks, ensure_ascii=False))
+    return any(m not in old for m in marks)
+
+
 def stop(data, root):
     reply = {}
     session_id = data.get("session_id")
     if isinstance(session_id, str) and session_id:
-        left = uncommitted_edits(root, close_round_store(root, session_id))
+        store = close_round_store(root, session_id)
+        left = uncommitted_edits(root, store)
         if not data.get("stop_hook_active") and not data.get("background_tasks"):
-            notes = [REMINDER.format(files=shown_list(left))] if left else []
-            try:
-                notes += baseline_reminders(root, session_id, left)
-            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                sys.stderr.write("collab_hook: 開工基線比對失敗（%s），只做檔案工具的收尾提醒\n" % exc)
+            notes = [REMINDER.format(files=shown_list(left))] if new_edits(root, session_id, store, left) else []
             try:
                 notes += questions_reminder(root, session_id)
             except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
                 sys.stderr.write("collab_hook: 未答題比對失敗（%s），略過結束前提問\n" % exc)
             if notes:
+                try:
+                    notes += baseline_reminders(root, session_id, left)
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                    sys.stderr.write("collab_hook: 開工基線比對失敗（%s），不列其他檔\n" % exc)
                 reply = {"decision": "block", "reason": "\n".join(notes)}
     emit(json.dumps(reply, ensure_ascii=False))  # Codex 的 Stop 即使放行也要 JSON
     return 0
@@ -1117,6 +1224,8 @@ def health(argv):
 def main(argv):
     if argv[:1] == ["--health"]:
         return health(argv[1:])
+    if argv[:1] == ["--skip-update"]:
+        return skip_update(argv[1:])
     agent, allow_push_main, error = parse_args(argv)
     if error:
         return fail(error)
