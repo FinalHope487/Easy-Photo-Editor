@@ -79,7 +79,7 @@
 - 實作優先切分為 **Functional Core（純函數核心）** 與 **Imperative Shell（命令式外殼）**
 - 單元測試集中在純函數核心（輸入 A 必得輸出 B，零 I/O、零 UI 框架、零 Mock）
 - 若為測 5 行邏輯需寫 50 行 Mock（模擬資料庫、計時器、引擎環境或網路）：立刻停手，先重構將純邏輯抽離成獨立純函數，只測該純函數
-- 需要驗證 Imperative Shell 整條路接通時，打在真實邊界（網頁＝真瀏覽器打真伺服器；CLI＝子程序執行真執行檔驗 argv／stdout／exit code；函式庫＝import 公開 API；服務＝走真網路層），斷言打在角色、狀態、Schema，不做像素或視覺動畫比對
+- 需要驗證 Imperative Shell 整條路接通時，打在真實邊界（網頁＝真瀏覽器打真伺服器；CLI＝子程序執行真執行檔驗 argv／stdout／exit code，會寫入資料的指令在專案的暫存副本或替身資料上跑，不碰 user 的真實資料；函式庫＝import 公開 API；服務＝走真網路層），斷言打在角色、狀態、Schema，不做像素或視覺動畫比對
 
 ## 寫測試時
 

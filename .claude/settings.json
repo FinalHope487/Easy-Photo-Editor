@@ -26,7 +26,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(?:Bash|PowerShell|Edit|Write|MultiEdit|Read|mcp__.*(?:browser|playwright|devtools|cua_repl).*)$",
+        "matcher": "^(?:Bash|PowerShell|Agent|Task|Workflow|Edit|Write|MultiEdit|Read|mcp__.*(?:browser|playwright|devtools|cua_repl).*)$",
         "hooks": [
           {
             "type": "command",
@@ -39,7 +39,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^(?:Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell)$",
+        "matcher": "^(?:Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|AskUserQuestion)$",
         "hooks": [
           {
             "type": "command",
