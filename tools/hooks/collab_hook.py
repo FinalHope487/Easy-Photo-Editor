@@ -6,6 +6,7 @@
 健康檢查（人或 agent 手動跑，不讀 stdin）：
     collab_hook.py --health [--project DIR]
     collab_hook.py --skip-update <commit> [--project DIR]
+    collab_hook.py --note <清單代碼> add rule|todo|wait "內容" | done <編號> "原因" [確認碼] | list
     印出兩個 agent 各自最後一次實際觸發 hook 的時間與事件；從沒觸發過印「未觸發」。
     每次 hook 執行都會把時間寫進 git 目錄的 `collab-heartbeat/<agent>`（寫不進去不影響護欄）
 
@@ -18,6 +19,9 @@
                 - 只給 Codex：STATE.md 全文（Claude 已經由 CLAUDE.md 的 @STATE.md 載入，再注入是重複）。
                   STATE.md 超過 6 KiB，或〈目標〉〈下一步〉缺少、重複、空白時，注入內容後附上警告
                 - 開工基線：HEAD 與當下未提交的檔記進 git 目錄（`collab-baseline`），同一 session 只記第一次，給 Stop 比對
+                - session 清單（git 目錄的 `collab-session/<代碼>.jsonl`，由 agent 用 --note 記）：本 session 還有效的項目，
+                  劃掉分兩步：第一次只問問題並給確認碼，帶著確認碼再執行才劃掉。含上下文壓縮（compact）之後；非 compact 時另列別的 session 沒做完的待做與等候，要 agent 問 user 怎麼處理
+  UserPromptSubmit  每則 user 訊息帶出 session 清單，並要 agent 先把這則訊息裡要記的記下（要求／待做／等候）
   PostToolUse   檔案工具（Claude 的 Edit／Write／MultiEdit／NotebookEdit、Codex 的 apply_patch）改過的路徑
                 記進 git 目錄（`git rev-parse --git-path collab-close-round`），不寫工作樹。
                 shell 工具（Bash／PowerShell）：同一 session 同一程式先失敗、後用不同指令成功時，記一筆
@@ -28,6 +32,7 @@
                 開工後才變成未提交的其他檔（shell 或別的 session 改的），以及開工後 ROADMAP.md、ROADMAP/ 新增的行，
                 只在本來就要擋時順便列出，不單獨擋：它們多半不是本輪的事，為此續跑一次只是浪費額度。QUESTIONS.md 有本 session 開工注入或先前提醒都沒列過的未答題時，
                 也擋一次，要 agent 在結束前用內建問答工具問完（每題同一 session 只提醒一次）。只提醒，不 commit、不 push。
+                session 清單還有「待做」時也擋一次，每則 user 訊息之後最多一次；「等候」不擋。
                 stop_hook_active（已續跑過一次）或 background_tasks（只是暫停等背景工作）時不擋
   PreToolUse    - Bash／PowerShell：
                   · git push 到 main / master／預設分支（--allow-push-main 時略過）與 force push：需要 user 同意
@@ -772,6 +777,10 @@ def session_start(agent, data, root):
             parts.append(update_text(root))
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
             sys.stderr.write("collab_hook: 沒有檢查 kit 新版本（%s）\n" % exc)
+    try:
+        parts.append(session_start_text(data, root))
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+        sys.stderr.write("collab_hook: session 清單讀不出來（%s）\n" % exc)
     text = "\n".join(p for p in parts if p)
     if text:
         emit(text)
@@ -779,6 +788,175 @@ def session_start(agent, data, root):
         save_baseline(data, root)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         sys.stderr.write("collab_hook: 開工基線沒有記下（%s），Stop 不會比對 shell 改的檔與 ROADMAP\n" % exc)
+    return 0
+
+
+# ---- session 清單（agent 用 --note 記；開工、壓縮後、每則 user 訊息帶出，Stop 檢查待做）----
+SESSION_STORE = "collab-session"
+KINDS = {"rule": "要求", "todo": "待做", "wait": "等候"}
+NOTE_MAX = 300  # 每項字數上限：清單每則訊息都會帶出
+NOTE_HELP = (
+    "在專案根目錄執行 python3 tools/hooks/collab_hook.py --note {key} add rule|todo|wait '內容'；"
+    "劃掉用 --note {key} done <編號> '原因'，會先要你再想一次。用單引號：雙引號裡的 $ 與反引號會被 shell 展開。"
+)
+NOTE_PROMPT = (
+    "先看這則訊息有沒有要記的，有就先記再動手：rule＝這個 session 都要守的做法、分工、限制、更正、否決，只管這一則的（「這次只改 X」）照做但不記；"
+    "todo＝做不完、被岔開、附帶交代或你答應之後做的事；wait＝在等誰、等到後做什麼。"
+    "清單上的待做也是這一輪的工作：先做這則訊息，接著做完現在做得了的待做，才回報；user 說這次只做某件事才留到下次。"
+    "沒提到舊事項不等於取消；跟舊要求衝突時照新的，並劃掉舊的。"
+)
+NOTE_CONFIRM = (
+    "還沒劃掉。[{id}] {label}（{at} 記）：{text}\n你的理由：{why}\n先想清楚：{question}\n"
+    "答案站得住才執行 --note {key} done {id} '原因' {code}；有一點不確定就留著。"
+)
+NOTE_QUESTIONS = {
+    "rule": "user 哪一句話取消或取代了它？找不到原話就不是過時：很久沒提到、眼前這件事用不到、自己覺得不需要，都不算。"
+            "只有一部分過時，就先記下還有效的部分再劃掉。劃掉後在回報告訴 user。",
+    "todo": "做完的，結果真的驗過、user 用得到了嗎？沒做完的，是 user 說不做，還是你想略過？"
+            "只做了一部分、改成在等人、換了做法，就先記新的項目再劃掉。沒做完就劃掉的，在回報告訴 user。",
+    "wait": "等的事真的發生了嗎，有沒有查過現況？等到之後該接著做的事，做了或記成 todo 了嗎？",
+}
+NOTE_COMPACT = "上下文剛壓縮過。對照摘要裡 user 說過的話與沒做完的事，清單漏掉的現在補記，再接著做。"
+REMINDER_TODO = (
+    "session 清單還有沒做完的事：\n{items}\n現在做得了的接著做完再結束。要等 user、別的 session 或背景工作的，"
+    "先記成 wait 再劃掉；user 取消的直接劃掉；user 說這次不做的留在清單，不要做。留下的在回報逐項列給 user。"
+)
+
+
+def session_key(session_id):
+    return hashlib.sha1(session_id.encode("utf-8")).hexdigest()[:8]
+
+
+def session_path(root, key):
+    return os.path.join(git_dir_path(root, SESSION_STORE), key + ".jsonl")
+
+
+def session_log(root, key, **event):
+    """只附加、不改寫：同一 session 平行呼叫 --note 時不會互相蓋掉。"""
+    path = session_path(root, key)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    line = json.dumps(dict(event, at=time.strftime("%Y-%m-%d %H:%M")), ensure_ascii=False) + "\n"
+    with open(path, "ab") as handle:
+        handle.write(line.encode("utf-8"))
+
+
+def session_items(path):
+    """（未劃掉的項目，上次提醒待做後有沒有新訊息或新的待做，最後活動時間）。壞掉的行略過並說明。"""
+    items, due, last = {}, True, ""
+    if not os.path.isfile(path):
+        return [], due, last
+    with open(path, encoding="utf-8") as handle:
+        for number, line in enumerate(handle, 1):
+            try:
+                event = json.loads(line)
+                op, last = event["op"], event["at"]
+                if op == "add":
+                    items[event["id"]] = {k: event[k] for k in ("id", "kind", "text", "at")}
+                    due = due or event["kind"] == "todo"
+                elif op == "done":
+                    items.pop(event["id"], None)
+                elif op == "ask" and event["id"] in items:
+                    items[event["id"]]["code"] = event["code"]
+                elif op == "prompt":
+                    due = True
+                elif op == "reminded":
+                    due = False
+            except (ValueError, KeyError, TypeError) as exc:
+                sys.stderr.write("collab_hook: %s 第 %d 行壞掉（%r），略過\n" % (path, number, exc))
+    return list(items.values()), due, last
+
+
+def item_lines(items):
+    return "\n".join("- [%s] %s：%s" % (i["id"], KINDS[k], i["text"]) for k in KINDS for i in items if i["kind"] == k)
+
+
+def session_files(root):
+    base = git_dir_path(root, SESSION_STORE)
+    return [os.path.join(base, n) for n in sorted(os.listdir(base)) if n.endswith(".jsonl")] if os.path.isdir(base) else []
+
+
+def session_id_of(data, root):
+    session_id = data.get("session_id")
+    if not isinstance(session_id, str) or not session_id or git(["rev-parse", "--git-dir"], root) is None:
+        return None
+    return session_id
+
+
+def session_start_text(data, root):
+    session_id = session_id_of(data, root)
+    if session_id is None:
+        return ""
+    key, compact = session_key(session_id), data.get("source") == "compact"
+    own = session_items(session_path(root, key))[0]
+    parts = [NOTE_COMPACT] if compact else []
+    if own:
+        parts.append("本 session 清單（仍有效）：\n" + item_lines(own))
+    if not compact:
+        others = []
+        for path in session_files(root):
+            items, _, last = session_items(path)
+            left = [i for i in items if i["kind"] != "rule"]  # 要求只在原本的 session 有效
+            if left and os.path.basename(path) != key + ".jsonl":
+                others.append("別的 session（最後活動 %s）沒做完的事：\n%s" % (last, item_lines(left)))
+        if others:
+            parts += others
+            parts.append(
+                "別的 session 可能還開著，不要直接接手。開始本輪任務前列給 user，用內建問答工具問要接著做、留著還是不做："
+                "要做的記進本 session 再劃掉原項目，不做的劃掉。"
+            )
+    return "\n".join(parts + [NOTE_HELP.format(key=key)]) if parts else ""
+
+
+def user_prompt(data, root):
+    session_id = session_id_of(data, root)
+    if session_id is None:
+        return 0
+    key = session_key(session_id)
+    session_log(root, key, op="prompt")
+    items = session_items(session_path(root, key))[0]
+    listed = "session 清單：\n" + item_lines(items) if items else "session 清單目前是空的。"
+    emit("\n".join([listed, NOTE_PROMPT, NOTE_HELP.format(key=key)]))
+    return 0
+
+
+def todo_reminder(root, session_id):
+    """本 session 還有待做時，每則 user 訊息之後最多提醒一次；「等候」不提醒。"""
+    key = session_key(session_id)
+    items, due, _ = session_items(session_path(root, key))
+    todo = [i for i in items if i["kind"] == "todo"]
+    if not todo or not due:
+        return []
+    session_log(root, key, op="reminded")
+    return [REMINDER_TODO.format(items=item_lines(todo)) + NOTE_HELP.format(key=key)]
+
+
+def note(argv):
+    usage = '用法：--note <清單代碼> add rule|todo|wait "內容" ｜ done <編號> "原因" [確認碼] ｜ list'
+    if len(argv) < 2 or not re.match(r"[0-9a-f]{8}$", argv[0]):
+        return fail(usage)
+    root = project_root(os.getcwd())
+    if git(["rev-parse", "--git-dir"], root) is None:
+        return fail("%s 不是 git 專案" % root)
+    key, op, rest = argv[0], argv[1], argv[2:]
+    if op == "add" and len(rest) == 2 and rest[0] in KINDS and rest[1].strip():
+        text = " ".join(rest[1].split())
+        if len(text) > NOTE_MAX:
+            return fail("內容 %d 字，上限 %d；拆成幾項，或把細節寫進檔案再記路徑" % (len(text), NOTE_MAX))
+        session_log(root, key, op="add", id=os.urandom(3).hex(), kind=rest[0], text=text)
+    elif op == "done" and len(rest) in (2, 3) and rest[1].strip():
+        found = [(p, i) for p in session_files(root) for i in session_items(p)[0] if i["id"] == rest[0]]
+        if not found:
+            return fail("編號 %s 不在清單上" % rest[0])
+        owner, item = os.path.basename(found[0][0])[:-6], found[0][1]
+        if rest[2:] != [item.get("code")]:
+            code = os.urandom(2).hex()
+            session_log(root, owner, op="ask", id=item["id"], code=code, why=rest[1])
+            return fail(NOTE_CONFIRM.format(key=key, label=KINDS[item["kind"]], why=rest[1], code=code,
+                                            question=NOTE_QUESTIONS[item["kind"]], **{k: item[k] for k in ("id", "at", "text")}))
+        session_log(root, owner, op="done", id=item["id"], why=rest[1])
+    elif op != "list" or rest:
+        return fail(usage)
+    emit((item_lines(session_items(session_path(root, key))[0]) or "清單是空的") + "\n")
     return 0
 
 
@@ -1077,6 +1255,10 @@ def stop(data, root):
                 notes += questions_reminder(root, session_id)
             except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
                 sys.stderr.write("collab_hook: 未答題比對失敗（%s），略過結束前提問\n" % exc)
+            try:
+                notes += todo_reminder(root, session_id)
+            except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+                sys.stderr.write("collab_hook: session 清單讀不出來（%s），略過待做提醒\n" % exc)
             if notes:
                 try:
                     notes += baseline_reminders(root, session_id, left)
@@ -1226,6 +1408,8 @@ def main(argv):
         return health(argv[1:])
     if argv[:1] == ["--skip-update"]:
         return skip_update(argv[1:])
+    if argv[:1] == ["--note"]:
+        return note(argv[1:])
     agent, allow_push_main, error = parse_args(argv)
     if error:
         return fail(error)
@@ -1244,6 +1428,8 @@ def main(argv):
         sys.stderr.write("collab_hook: 心跳沒有記下（%s）\n" % exc)
     if event == "SessionStart":
         return session_start(agent, data, root)
+    if event == "UserPromptSubmit":
+        return user_prompt(data, root)
     if event == "PreToolUse":
         return pre_tool_use(agent, data, root, allow_push_main)
     if event == "PostToolUse":

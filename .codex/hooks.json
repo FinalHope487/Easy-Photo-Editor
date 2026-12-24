@@ -14,6 +14,17 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'f=\"$(git rev-parse --show-toplevel 2>/dev/null)/tools/hooks/collab_hook.py\"; [ -f \"$f\" ] || { echo \"collab hook: 找不到 $f\" >&2; exit 1; }; exec python3 \"$f\" --agent codex'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "^(?:Bash|PowerShell|apply_patch|mcp__.*(?:browser|playwright|devtools|cua_repl).*)$",

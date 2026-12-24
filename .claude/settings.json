@@ -13,6 +13,17 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/tools/hooks/collab_hook.py\"; [ -f \"$f\" ] || { echo \"collab hook: 找不到 $f\" >&2; exit 1; }; exec python3 \"$f\" --agent claude'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "^(?:Bash|PowerShell|Edit|Write|MultiEdit|Read|mcp__.*(?:browser|playwright|devtools|cua_repl).*)$",
