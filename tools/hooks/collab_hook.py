@@ -1,28 +1,30 @@
 #!/usr/bin/env python3
-"""collab-kit-init 的 agent hook 共用核心，Claude Code 與 Codex 共用同一份。
+"""collab-kit-init 的 agent hook 共用核心。各家工具的差異在 agent_<名稱>.py，這裡不寫任何一家的名字。
 
 用法（由 hook 設定呼叫，從 stdin 讀 JSON）：
-    collab_hook.py --agent claude|codex [--allow-push-main]
-健康檢查（人或 agent 手動跑，不讀 stdin）：
+    collab_hook.py --agent <名稱> [--allow-push-main]
+手動跑（人或 agent，不讀 stdin）：
+    collab_hook.py --start                 沒有 hook 的工具開工時跑：印出未答題、別的 session 沒做完的事，並給開工代碼
+    collab_hook.py --finish <開工代碼>      沒有 hook 的工具回報前跑：列出開工後變成未提交的檔、待做與未答題
     collab_hook.py --health [--project DIR]
     collab_hook.py --skip-update <commit> [--project DIR]
     collab_hook.py --note <清單代碼> add rule|todo|wait "內容" | done <編號> "原因" [確認碼] | list
-    印出兩個 agent 各自最後一次實際觸發 hook 的時間與事件；從沒觸發過印「未觸發」。
+    --health 印出每個 agent 最後一次實際觸發 hook 的時間與事件；從沒觸發過印「未觸發」。
     每次 hook 執行都會把時間寫進 git 目錄的 `collab-heartbeat/<agent>`（寫不進去不影響護欄）
 
 事件：
   專案文件（STATE.md、QUESTIONS.md、ROADMAP.md、ROADMAP/、DESIGN.md）的位置：.collab-kit-manifest 的
   `# option:` 行有 layout=docs 時在 docs/ 底下，否則在專案根目錄。
-  SessionStart  開工注入（純文字 stdout）。兩邊都裝：
+  SessionStart  開工注入：
                 - QUESTIONS.md 有未答題（`## Q<編號>` 標題）時，要求開始本輪任務前先用內建問答工具全部問完，
                   與本輪無關的題也問，答案排進之後的工作。source＝compact（同一輪的上下文壓縮）時不注入
-                - 只給 Codex：STATE.md 全文（Claude 已經由 CLAUDE.md 的 @STATE.md 載入，再注入是重複）。
+                - STATE.md 全文；工具已自動載入的（loads_state）不注入。
                   STATE.md 超過 6 KiB，或〈目標〉〈下一步〉缺少、重複、空白時，注入內容後附上警告
                 - 開工基線：HEAD 與當下未提交的檔記進 git 目錄（`collab-baseline`），同一 session 只記第一次，給 Stop 比對
                 - session 清單（git 目錄的 `collab-session/<代碼>.jsonl`，由 agent 用 --note 記）：本 session 還有效的項目，
                   劃掉分兩步：第一次只問問題並給確認碼，帶著確認碼再執行才劃掉。含上下文壓縮（compact）之後；非 compact 時另列別的 session 沒做完的待做與等候，要 agent 問 user 怎麼處理
   UserPromptSubmit  每則 user 訊息帶出 session 清單，並要 agent 先把這則訊息裡要記的記下（要求／待做／等候）
-  PostToolUse   檔案工具（Claude 的 Edit／Write／MultiEdit／NotebookEdit、Codex 的 apply_patch）改過的路徑
+  PostToolUse   檔案工具改過的路徑
                 記進 git 目錄（`git rev-parse --git-path collab-close-round`），不寫工作樹。
                 shell 工具（Bash／PowerShell）：同一 session 同一程式先失敗、後用不同指令成功時，記一筆
                 「成功方法」候選到 git 目錄的 `collab-recipes/`（只記指令、平台與時間，不存輸出），
@@ -41,14 +43,14 @@
                   · 跑全套測試（docs/testing.md 的 `<!-- collab:full-suite: 指令 -->` 清單，加上不帶範圍的
                     pytest、npm test 等通用指令）：同一 session 同一指令第 1 次擋下要 agent 確認需要全套，再執行一次放行
                   · Windows 上含反斜線的 sed -i／perl -i：同一 session 同一指令第 1 次擋下，建議改用腳本檔或編輯工具
-                - 開代理（只有 Claude）：Haiku 放行；Sonnet 一次一個放行；沒填 model 擋下要求明填；Opus 等其他模型、
-                  fork、Workflow、同時多個 Sonnet 擋下，user 同意後用 --note <清單代碼> allow 登記才放行
-                - 檔案工具（Claude 的 Edit／Write／Read、Codex 的 apply_patch）：碰 .env 與金鑰、憑證類檔案需要 user 同意
-                - 受保護檔分兩步，同一 session、同一組檔各自計數：kit 擁有的規則檔（AGENTS.md、docs/procedures/*.md），
+                - 開代理：低階與每則 user 訊息 3 個以內的中階模型放行，寫在 workflow 裡也一樣；沒填 model 擋下要求明填；
+                  高階、fork、更多或數不出幾個的中階、看不出模型的擋下，user 同意後用 --note <清單代碼> allow 登記才放行
+                - 檔案工具：碰 .env 與金鑰、憑證類檔案需要 user 同意
+                - 受保護檔分兩步，同一 session、同一組檔各自計數：kit 擁有的規則檔（AGENTS.md、docs/procedures/*.md、docs/agents/*.md），
                   以及公開契約與介面規範（docs/spec.md、DESIGN.md）。第 1 次 deny：規則檔要 agent 想想該不該放別處
                   （docs/project-rules.md、STATE.md、DECISIONS.md，或寫進 QUESTIONS.md 等 user 決定回提 kit），
-                  契約檔要 agent 確認 user 已明確批准；第 2 次起 Claude 回 ask 由 user 在權限提示決定；
-                  Codex 不支援 ask，第 2 次 deny 並要 agent 用問答工具問 user，第 3 次起放行（user 已同意）。
+                  契約檔要 agent 確認 user 已明確批准；第 2 次起，能跳出同意視窗的工具（can_ask）由 user 當場決定；
+                  不能的第 2 次 deny 並要 agent 用問答工具問 user，第 3 次起放行（user 已同意）。
                   deny 的理由都附「還沒問過 user 時」的做法：不重試、不停下來等，在 QUESTIONS.md 開一題
                   （契約檔另寫 <檔名>.proposed.md），先做不依賴它的工作，做完和其他題一起問；user 同意後再改。
                   沒答的題下次開工由 SessionStart 要求再問。
@@ -58,13 +60,13 @@
 刻意不做的事：不用正規表示式去猜 Bash 指令會不會改檔或讀密鑰檔。那種偵測又誤擋又漏擋，
 而且 hook 本來就不是強制邊界；受保護的檔案只看檔案工具的路徑。
 
-需要 user 同意的動作（push main、force push、密鑰檔、受保護檔第 2 次起）：Claude 回 permissionDecision = "ask"，
-由 user 在原生權限提示按允許後由 agent 執行。Codex 不支援 "ask"（回 ask 會讓工具照樣執行），所以一律 deny，
-理由裡寫明「請用內建問答工具問 user」；push 與密鑰檔另寫「user 同意後由 user 自己執行」。
+需要 user 同意的動作（push main、force push、密鑰檔、受保護檔第 2 次起）：can_ask 的工具跳出同意視窗，由 user 按允許後
+由 agent 執行；其他的一律 deny，理由裡寫明「請用內建問答工具問 user」；push 與密鑰檔另寫「user 同意後由 user 自己執行」。
+放行推送時會在 git 目錄留一次性的記號，讓 git 的 pre-push（git_guard.py）知道這次已經問過。
 
-hook 只是護欄，不是強制邊界：兩邊的文件都說明 hook 逾時或出錯時工具會照常執行。
-本腳本出錯一律以結束碼 1 加 stderr 說明收場（兩邊都視為非阻擋錯誤、會顯示出來），
-絕不使用結束碼 2：兩邊都把 2 當成「阻擋」，腳本缺檔或壞掉不能變成整個工作被擋死。
+hook 只是護欄，不是強制邊界：各家的文件都說明 hook 逾時或出錯時工具會照常執行。
+本腳本出錯一律以結束碼 1 加 stderr 說明收場（視為非阻擋錯誤、會顯示出來），
+絕不使用結束碼 2：它代表「阻擋」，腳本缺檔或壞掉不能變成整個工作被擋死。
 """
 import contextlib
 import hashlib
@@ -87,8 +89,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import collab_adapters as adapters  # noqa: E402
 
-AGENTS = ("claude", "codex")
-STATE_MAX_CHARS = 9000  # Claude 的 additionalContext 上限是 10,000 字元，留一點餘裕
+STATE_MAX_CHARS = 9000  # 注入內容的上限有的工具是 10,000 字元，留一點餘裕
 STATE_MAX_BYTES = 6144  # 規則檔〈撰寫文件〉的 STATE.md 上限；doc_check.py 在 commit 時同樣檢查
 STATE_SECTIONS = ("目標", "下一步")
 STORE = "collab-close-round"  # 收尾提醒的紀錄放在 git 目錄下，不進工作樹
@@ -100,11 +101,11 @@ REMINDER = (
 )
 
 class AskUser(str):
-    """需要 user 當下同意的動作。Claude 回 ask，交給原生權限提示；Codex 不支援 ask，回 deny 並附 codex_tail。"""
+    """需要 user 當下同意的動作。能跳出同意視窗的工具交給 user 按；不能的擋下並附 no_ask_tail。"""
 
-    def __new__(cls, text, codex_tail):
+    def __new__(cls, text, no_ask_tail):
         obj = str.__new__(cls, text)
-        obj.codex_tail = codex_tail
+        obj.no_ask_tail = no_ask_tail
         return obj
 
 
@@ -117,11 +118,11 @@ class DenyOnce(str):
         return obj
 
 
-CLAUDE_ASK_TAIL = "user 在權限提示按允許，agent 就照這條執行；拒絕就不做。"
-CODEX_RUN_TAIL = "請用內建問答工具向 user 確認；user 同意後，由 user 自己執行這條指令。"
-REASON_PUSH_MAIN = AskUser("需 user 同意：push 到 main / master 或預設分支（規則檔〈必須先問 user〉）。", CODEX_RUN_TAIL)
-REASON_FORCE = AskUser("需 user 同意：force push（規則檔〈必須先問 user〉）。", CODEX_RUN_TAIL)
-REASON_DELETE_MAIN = AskUser("需 user 同意：刪除遠端的 main / master 或預設分支（救不回來時等同遺失資料）。", CODEX_RUN_TAIL)
+ASK_TAIL = "user 在權限提示按允許，agent 就照這條執行；拒絕就不做。"
+NO_ASK_TAIL = "請用內建問答工具向 user 確認；user 同意後，由 user 自己執行這條指令。"
+REASON_PUSH_MAIN = AskUser("需 user 同意：push 到 main / master 或預設分支（規則檔〈必須先問 user〉）。", NO_ASK_TAIL)
+REASON_FORCE = AskUser("需 user 同意：force push（規則檔〈必須先問 user〉）。", NO_ASK_TAIL)
+REASON_DELETE_MAIN = AskUser("需 user 同意：刪除遠端的 main / master 或預設分支（救不回來時等同遺失資料）。", NO_ASK_TAIL)
 REASON_SECRET = AskUser(
     "需 user 同意：讀取、寫入或提交 .env、金鑰、憑證類檔案（規則檔〈必須先問 user〉）。",
     "請用內建問答工具向 user 確認；user 同意後，由 user 自己處理。",
@@ -144,8 +145,8 @@ REASON_CONTRACT_FIRST = (
 )
 REASON_RULES_WHY = "{path} 由 kit 擁有，重裝會被覆寫；agent 已被提醒改放 docs/project-rules.md 等處，仍要改"
 REASON_CONTRACT_WHY = "{path} 是公開契約或介面規範，要 user 明確批准"
-CLAUDE_GATE_TAIL = "按允許就改這一次；拒絕就不改。"
-REASON_GATE_CODEX = "Codex 沒有權限提示：user 已在內建問答工具裡同意這次修改，再改一次即放行。"
+GATE_TAIL = "按允許就改這一次；拒絕就不改。"
+REASON_GATE_NO_ASK = "這個工具不能跳出同意視窗：user 已在內建問答工具裡同意這次修改，再改一次即放行。"
 REASON_GATE_BROKEN = "{path} 受保護，但編輯次數紀錄無法使用，照舊擋下。"
 REASON_PATCH_UNPARSED = (
     "這個 patch 解析不到檔案標頭，但內容提到受保護的 {path}。改用 `*** Update File: <路徑>` 標頭重送，"
@@ -196,7 +197,7 @@ _PUSH = re.compile(
 _PUSH_OPTS_WITH_VALUE = ("-o", "--push-option", "--repo", "--receive-pack", "--exec")
 _REDIRECT = re.compile(r"\d*[<>]+&?\d*")
 _FILE_URL = re.compile(r"(?<![\w:/])file:[/\\]", re.I)
-_BROWSER_TOOL = re.compile(r"^mcp__.*(?:browser|playwright|devtools|cua_repl)", re.I)
+_BROWSER_TOOL = re.compile(r"^mcp_.*(?:browser|playwright|devtools|cua_repl)", re.I)
 _OPEN_COMMAND = re.compile(
     r"""(?:^|[;&|\n])\s*(?:&\s*)?(?:"[^"\n]*[/\\]|'[^'\n]*[/\\]|[^\s'";&|]*[/\\])?"""
     r"""(?:open|xdg-open|start|start-process|invoke-item|explorer|chrome|chromium|msedge|firefox)"""
@@ -220,19 +221,8 @@ def emit(text):
     sys.stdout.buffer.flush()
 
 
-def deny(reason, decision="deny"):
-    emit(
-        json.dumps(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": decision,
-                    "permissionDecisionReason": reason,
-                }
-            },
-            ensure_ascii=False,
-        )
-    )
+def deny(agent, reason, ask=False):
+    emit(agent.decision(reason, ask))
     return 0
 
 
@@ -302,7 +292,7 @@ def is_secret_name(path):
 
 
 def is_rules_file(rel):
-    return rel == "AGENTS.md" or (rel.startswith("docs/procedures/") and rel.endswith(".md"))
+    return rel == "AGENTS.md" or (rel.startswith(("docs/procedures/", "docs/agents/")) and rel.endswith(".md"))
 
 
 def protected_reason(rel):
@@ -340,9 +330,8 @@ def check_push(command, cwd, allow_push_main):
             args.append(t)
         force = False
         for t in args:
-            if t in ("--force", "-f", "--mirror") or t.startswith(
-                ("--force-with-lease", "--force-if-includes")
-            ):
+            # git 接受長選項的縮寫：--force-w、--mirr
+            if t == "-f" or t.startswith("--force") or len(t) > 2 and "--mirror".startswith(t):
                 force = True
             elif re.fullmatch(r"-[A-Za-z]*f[A-Za-z]*", t):
                 force = True
@@ -599,7 +588,7 @@ def contains_file_url(value):
 
 
 def check_files(agent, tool_name, tool_input, cwd, root):
-    targets = adapters.file_targets(agent, tool_name, tool_input)
+    targets = agent.file_targets(tool_name, tool_input)
     gated = set()
     for action, path in targets:
         if is_secret_name(path):
@@ -610,12 +599,12 @@ def check_files(agent, tool_name, tool_input, cwd, root):
                     gated.add(rel)
     if gated:
         return GatedEdit(sorted(gated))
-    patch = adapters.patch_text(agent, tool_name, tool_input)
+    patch = agent.patch_text(tool_name, tool_input)
     if patch is not None and not targets:
         # 解析不到檔案標頭：不依賴 patch 格式，改用整段文字保守比對，一律擋下。
         if any(is_secret_name(w) for w in _WORD.findall(patch)):
             return REASON_SECRET
-        named = [p for p in ("AGENTS.md", "docs/procedures/") + CONTRACT_FILES if p in patch]
+        named = [p for p in ("AGENTS.md", "docs/procedures/", "docs/agents/") + CONTRACT_FILES if p in patch]
         if named:
             return REASON_PATCH_UNPARSED.format(path="、".join(named))
     return None
@@ -639,14 +628,21 @@ def state_problems(raw, text):
 
 def doc_rel(root, name):
     """專案文件（STATE.md、QUESTIONS.md、ROADMAP.md 等）的相對路徑：.collab-kit-manifest 記 layout=docs 時在 docs/ 底下。"""
+    return "docs/" + name if manifest_option(root, "layout") == "docs" else name
+
+
+def manifest_option(root, key):
+    """.collab-kit-manifest 的 `# option:` 行記的安裝選項；沒有就回傳空字串。"""
     try:
         with open(os.path.join(root, ".collab-kit-manifest"), encoding="utf-8", errors="replace") as handle:
             for line in handle:
-                if line.startswith("# option:") and "layout=docs" in line.split():
-                    return "docs/" + name
+                if line.startswith("# option:"):
+                    for token in line.split():
+                        if token.startswith(key + "="):
+                            return token[len(key) + 1:]
     except OSError:
         pass
-    return name
+    return ""
 
 
 def state_text(root):
@@ -785,7 +781,7 @@ def skip_update(argv):
 
 def session_start(agent, data, root):
     parts = []
-    if agent == "codex":  # Claude 已經由 CLAUDE.md 的 @STATE.md 載入
+    if not agent.loads_state:
         parts.append(state_text(root))
     if data.get("source") != "compact":  # 壓縮上下文是同一輪的延續，不重新要求提問
         titles = unanswered_titles(root)
@@ -804,7 +800,7 @@ def session_start(agent, data, root):
         sys.stderr.write("collab_hook: session 清單讀不出來（%s）\n" % exc)
     text = "\n".join(p for p in parts if p)
     if text:
-        emit(text)
+        emit(agent.context("SessionStart", text))
     try:
         save_baseline(data, root)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -817,11 +813,14 @@ SESSION_STORE = "collab-session"
 KINDS = {"rule": "要求", "todo": "待做", "wait": "等候"}
 NOTE_MAX = 300  # 每項字數上限：清單每則訊息都會帶出
 NOTE_HELP = (
-    "在專案根目錄執行 python3 tools/hooks/collab_hook.py --note {key} add rule|todo|wait '內容'；"
+    "記清單的指令（和 user 說的事無關；user 提到 add、list、done 這類字，指的是專案自己的功能）：在專案根目錄執行 python3 tools/hooks/collab_hook.py --note {key} add rule|todo|wait '內容'；"
     "劃掉用 --note {key} done <編號> '原因'，會先要你再想一次。用單引號：雙引號裡的 $ 與反引號會被 shell 展開。"
 )
 NOTE_PROMPT = (
     "先分清這則訊息要什麼。要專案的功能、輸出或文件改變：直接去做，不用記。user 說「以後都這樣」「記成規則」：寫進 docs/project-rules.md，不是記成下面的 rule。"
+    "user 說之後還會再做（例如每個月一次）：清單只活在這個 session，要照 docs/procedures/workflow.md 把做法留成檔案，並在 STATE.md〈檔案地圖〉加一列入口。"
+    "user 說定以後都適用的取捨（用什麼、不做什麼）：在 DECISIONS.md 加一行。"
+    "會寫入或刪除資料的指令，複製到暫存資料夾再試跑，不碰真實資料。改完、驗證過就自己 commit 到本機，不必等 user 開口；user 說先不要才不做。"
     "其餘要記的先記再動手：rule＝user 要你在這個 session 怎麼工作（做法、分工、限制、更正、否決），照原話記，只管這一則的（「這次只改 X」）照做但不記；"
     "todo＝做不完、被岔開、附帶交代或你答應之後做的事；wait＝在等誰、等到後做什麼。"
     "清單上的待做也是這一輪的工作：先做這則訊息，接著做完現在做得了的待做，才回報；user 說這次只做某件事才留到下次。"
@@ -965,7 +964,7 @@ def session_start_text(data, root):
     return "\n".join(parts + [NOTE_HELP.format(key=key)]) if parts else ""
 
 
-def user_prompt(data, root):
+def user_prompt(agent, data, root):
     session_id = session_id_of(data, root)
     if session_id is None:
         return 0
@@ -979,7 +978,7 @@ def user_prompt(data, root):
         sys.stderr.write("collab_hook: 真實資料沒有備份（%s）；這一輪改到時不會提醒\n" % exc)
     items = session_items(session_path(root, key))[0]
     listed = "session 清單：\n" + item_lines(items) if items else "session 清單目前是空的。"
-    emit("\n".join([listed, NOTE_PROMPT, NOTE_HELP.format(key=key)]))
+    emit(agent.context("UserPromptSubmit", "\n".join([listed, NOTE_PROMPT, NOTE_HELP.format(key=key)])))
     return 0
 
 
@@ -1029,7 +1028,7 @@ def note_command(argv):
     elif op == "allow" and len(rest) == 3 and rest[0] in CONSENTS and re.match(r"[1-9]\d?$", rest[1]):
         quote = " ".join(rest[2].split())
         if not quoted_by_user(quote, load_said(root, key)):
-            return fail("沒有放行：要引用 user 最新訊息或回答裡的完整詞句，ultracode 這個關鍵字不算同意。還沒同意就先問 user")
+            return fail("沒有放行：要引用 user 最新訊息或回答裡的完整詞句，工具的模式開關不算同意。還沒同意就先問 user")
         if any(what == rest[0] for what, _ in agent_state(session_path(root, key))["quotes"]):
             return fail("沒有放行：user 這則訊息的同意已經登記過一次，不能重複用。還要更多就再問 user")
         session_log(root, key, op="allow", what=rest[0], count=int(rest[1]), quote=quote)
@@ -1041,58 +1040,33 @@ def note_command(argv):
     return 0
 
 
-# ---- 開代理前的額度把關（只有 Claude 有這些工具）----
-AGENT_TOOLS = ("Agent", "Task", "Workflow")
-GATED_AGENTS = ("opus", "sonnet", "fork", "workflow", "other")
+# ---- 開代理前的額度把關 ----
+GATED_AGENTS = ("high", "mid", "fork", "workflow", "other")
 CONSENTS = GATED_AGENTS + ("push",)
+PUSH_KINDS = (("main", REASON_PUSH_MAIN), ("force", REASON_FORCE), ("delete", REASON_DELETE_MAIN))
+PUSH_PASS_STORE = "collab-push-pass"  # 這次推送已經問過 user；git_guard.py 用掉後刪除
 PUSH_QUOTE_TAIL = (
     "user 這一輪已經叫你推到這個分支的話，先執行 python3 tools/hooks/collab_hook.py --note {key} allow push 1 'user 叫你推的原話'"
     "，再推一次就會放行，不必再問。"
 )
-SONNET_GAP = 60  # 秒；這段時間內的第二個 Sonnet 視為同時開
-SONNET_MAX = 3  # 每則 user 訊息之後；等於 docs/cold-review.md 的送審上限
+MID_MAX = 3  # 每則 user 訊息之後可以直接開的個數；等於 docs/cold-review.md 的送審上限
+MODEL_HINT = "哪個模型算哪一階看 docs/agents/{agent}.md。"
 REASON_AGENT_MODEL = (
-    "開代理要明填 model，不然會沿用主對話的高階模型。照 AGENTS.md〈用最省的做法〉：先看能不能自己做完；"
-    "要派就選做得到的最低階模型，測試與小事用 haiku，審查用 sonnet。填好再開一次。"
+    "開代理要明填 model，不然會沿用主對話的模型。照 AGENTS.md〈用最省的做法〉：先看能不能自己做完；"
+    "要派就選做得到的最低階模型，測試與小事用低階，審查用中階。填好再開一次。" + MODEL_HINT
 )
 REASON_WORKFLOW_MODEL = (
-    "這個 workflow 有 {missing} 個 agent() 沒寫 model，會沿用主對話的高階模型。每個都直接寫上 model（例如 model: 'haiku'），"
-    "照 AGENTS.md〈用最省的做法〉選做得到的最低階；補好再送，user 才看得到自己同意的是什麼。"
+    "這裡有 {missing} 個代理沒寫 model，會沿用主對話的模型。每個都直接寫上 model，"
+    "照 AGENTS.md〈用最省的做法〉選做得到的最低階；補好再送。" + MODEL_HINT
 )
 REASON_AGENT_GATE = (
-    "這個（{what}）要 user 先同意才能開；開著 ultracode 也一樣。照 AGENTS.md〈用最省的做法〉，先看能不能自己做完，"
-    "或改用 haiku、一次一個 sonnet。真的需要才問 user：開幾個、什麼模型、大約多少花費、不開會少掉什麼。"
+    "這個（{what}）要 user 先同意才能開。照 AGENTS.md〈用最省的做法〉，先看能不能自己做完，"
+    "或改用低階、每則 user 訊息 %d 個以內的中階模型，那些不必問（" % MID_MAX + MODEL_HINT + "）。真的需要才問 user："
+    "開幾個、什麼模型、大約多少花費、不開會少掉什麼。"
     "user 不在就先做不需要它的部分。user 同意後在專案根目錄執行 "
     "python3 tools/hooks/collab_hook.py --note {key} allow {what} <個數> 'user 同意的原話'，再開那一批。"
     "不要改用別的工具、別的 session 或拆小來繞過。"
 )
-
-
-def agent_kind(tool_name, tool_input):
-    """haiku、GATED_AGENTS 其中之一；沒填 model 回 None。"""
-    values = tool_input if isinstance(tool_input, dict) else {}
-    if tool_name == "Workflow":
-        return "workflow"
-    if values.get("subagent_type") == "fork":
-        return "fork"
-    model = values.get("model")
-    if not isinstance(model, str) or not model.strip():
-        return None
-    return next((k for k in ("haiku", "sonnet", "opus") if k in model.lower()), "other")
-
-
-def workflow_script(tool_input, cwd):
-    """Workflow 要跑的腳本內容；用名稱叫已存的 workflow，或檔案讀不到時回 None。"""
-    values = tool_input if isinstance(tool_input, dict) else {}
-    path = values.get("scriptPath")
-    if isinstance(path, str) and path:
-        try:
-            with open(os.path.join(cwd, path), encoding="utf-8") as handle:
-                return handle.read()
-        except (OSError, ValueError):
-            return None
-    script = values.get("script")
-    return script if isinstance(script, str) else None
 
 
 def said_path(root, key):
@@ -1119,15 +1093,16 @@ def load_said(root, key):
 
 
 def quoted_by_user(quote, said):
-    """引文要是 user 說過的完整詞句：前後是標點、空白或頭尾，不能只切半個字；ultracode 不算。"""
-    said = re.sub(r"ultracode", "\n", said, flags=re.I)
+    """引文要是 user 說過的完整詞句：前後是標點、空白或頭尾，不能只切半個字；工具的模式開關（各家的 switches）不是同意，不算。"""
+    for word in {w for name in adapters.names() for w in adapters.load(name).switches}:
+        said = re.sub(re.escape(word), "\n", said, flags=re.I)
     pattern = r"\s+".join(re.escape(part) for part in quote.split())
     return re.search(r"\w", quote) is not None and re.search(r"(?:^|[\W_])" + pattern + r"(?:$|[\W_])", said) is not None
 
 
 def agent_state(path):
-    """這則 user 訊息之後：還沒用掉的同意、已登記過的引文、開過的 Sonnet；last 是上次開 Sonnet 的時間。"""
-    state = {"left": {}, "quotes": [], "sonnet": 0, "last": 0}
+    """這則 user 訊息之後：還沒用掉的同意、已登記過的引文、開過幾個中階代理。"""
+    state = {"left": {}, "quotes": [], "mids": 0}
     if not os.path.isfile(path):
         return state
     with open(path, encoding="utf-8") as handle:
@@ -1136,7 +1111,7 @@ def agent_state(path):
                 event = json.loads(line)
                 op = event["op"]
                 if op == "prompt":  # 同意只算到 user 下一句話為止
-                    state.update(left={}, quotes=[], sonnet=0)
+                    state.update(left={}, quotes=[], mids=0)
                 elif op == "answer":  # user 又回答了一次，可以再登記；沒用完的同意照舊
                     state["quotes"] = []
                 elif op == "allow":
@@ -1145,52 +1120,46 @@ def agent_state(path):
                 elif op == "agent":
                     if event["used"]:
                         state["left"][event["what"]] -= 1
-                    if event["what"] == "sonnet":
-                        state["sonnet"] += 1
-                        state["last"] = event["when"]
+                    state["mids"] += event["mids"]
             except (ValueError, KeyError, TypeError):
                 continue  # 壞掉的行由 session_items 說明
     return state
 
 
-def use_consent(root, key, what, free=lambda state, now: False):
-    """有同意額度或符合免問條件就記一筆並回 True。讀次數與記次數在同一把鎖裡，平行也不會多放。"""
+def use_consent(root, key, what, mids=None):
+    """有同意額度，或 mids（這次會開幾個中階代理；None＝不能免問）加上去不超過上限，就記一筆並回 True。讀次數與記次數在同一把鎖裡，平行也不會多放。"""
     path = session_path(root, key)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with session_lock(path):
-        state, now = agent_state(path), time.time()
-        used = state["left"].get(what, 0) > 0
-        if not used and not free(state, now):
+        state = agent_state(path)
+        free = mids is not None and state["mids"] + mids <= MID_MAX
+        used = state["left"].get(what, 0) > 0 and not (free and what == "workflow")  # 免問的 workflow 不吃掉別的 workflow 的同意
+        if not used and not free:
             return False
-        line = json.dumps({"op": "agent", "what": what, "used": used, "when": now, "at": time.strftime("%Y-%m-%d %H:%M")})
+        line = json.dumps({"op": "agent", "what": what, "used": used, "mids": mids or 0, "at": time.strftime("%Y-%m-%d %H:%M")})
         with open(path, "ab") as handle:
             handle.write((line + "\n").encode("utf-8"))
     return True
 
 
-def check_agent(data, root):
-    kind = agent_kind(data.get("tool_name"), data.get("tool_input"))
-    if kind == "haiku":
+def check_agent(agent, spawn, data, root):
+    if None in spawn.models:
+        return (REASON_WORKFLOW_MODEL if spawn.kind == "workflow" else REASON_AGENT_MODEL).format(
+            missing=spawn.models.count(None), agent=agent.name)
+    tiers = [agent.tier(m) for m in spawn.models]
+    if spawn.kind != "fork" and set(tiers) == {"low"}:
         return None
-    if kind is None:
-        return REASON_AGENT_MODEL
-    seen = ""
-    if kind == "workflow":
-        script = workflow_script(data.get("tool_input"), data.get("cwd") or root)
-        models = adapters.workflow_models(script or "") or [adapters.UNKNOWN_MODEL]
-        if None in models:
-            return REASON_WORKFLOW_MODEL.format(missing=models.count(None))
-        seen = "腳本裡看到的模型：%s（迴圈會開更多個；看不出來的要自己向 user 說明）。" % "、".join(
-            "%s %d 處" % ("看不出來" if m == adapters.UNKNOWN_MODEL else m, models.count(m)) for m in sorted(set(models)))
+    mids = tiers.count("mid") if spawn.kind != "fork" and set(tiers) <= {"low", "mid"} and not spawn.repeats else None
+    what = next(t for t in ("high", "other", "mid", "low") if t in tiers) if spawn.kind == "model" else spawn.kind
     session_id = session_id_of(data, root)
     if session_id is None:
-        return seen + REASON_AGENT_GATE.format(what=kind, key="<清單代碼>")
+        return spawn.seen + REASON_AGENT_GATE.format(what=what, key="<清單代碼>", agent=agent.name)
     key = session_key(session_id)
     try:
-        ok = use_consent(root, key, kind, lambda state, now: kind == "sonnet" and state["sonnet"] < SONNET_MAX and now - state["last"] >= SONNET_GAP)
+        ok = use_consent(root, key, what, mids)
     except OSError as exc:
         return "無法核對代理用量（%s），先擋下；重試一次" % exc
-    return None if ok else seen + REASON_AGENT_GATE.format(what=kind, key=key)
+    return None if ok else spawn.seen + REASON_AGENT_GATE.format(what=what, key=key, agent=agent.name)
 
 
 def push_allowed(data, root):
@@ -1207,17 +1176,15 @@ def push_allowed(data, root):
     return False, PUSH_QUOTE_TAIL.format(key=key)
 
 
-def record_answers(data, root):
+def record_answers(answers, data, root):
     """問答工具的回答也算 user 說的話；只取 user 選的或填的，不取選項文字。"""
     session_id = session_id_of(data, root)
-    response = data.get("tool_response")
-    answers = response.get("answers") if isinstance(response, dict) else None
-    if session_id is None or not isinstance(answers, dict):
+    if session_id is None or not answers:
         return
     key = session_key(session_id)
     # 已登記過同意，就只留新的回答，免得舊的原話再被引用一次
     used = agent_state(session_path(root, key))["quotes"]
-    save_said(root, key, "\n".join(str(v) for v in answers.values()), answer=not used)
+    save_said(root, key, "\n".join(answers), answer=not used)
     session_mark(root, key, "answer")
 
 
@@ -1308,7 +1275,7 @@ def save_baseline(data, root):
     write_atomic(path, json.dumps({"head": head, "dirty": dirty_paths(root)}, ensure_ascii=False))
 
 
-def baseline_reminders(root, session_id, left):
+def baseline_reminders(root, session_id, left, repeat=False):
     """開工後才變成未提交、又不在檔案工具紀錄裡的檔，以及開工後 ROADMAP 新增的行。同樣內容只提醒一次。"""
     path = store_path(root, BASELINE_STORE, session_id)
     if not os.path.isfile(path):
@@ -1331,7 +1298,7 @@ def baseline_reminders(root, session_id, left):
         return []
     signature = hashlib.sha1(json.dumps([others, added], ensure_ascii=False).encode("utf-8")).hexdigest()
     seen = path + ".notified"
-    if os.path.isfile(seen):
+    if os.path.isfile(seen) and not repeat:
         with open(seen, encoding="utf-8") as handle:
             if handle.read().strip() == signature:
                 return []
@@ -1373,8 +1340,8 @@ def record_recipe(agent, data, root):
     session_id = data.get("session_id")
     if not isinstance(session_id, str) or not session_id:
         return 0
-    command = adapters.shell_command(agent, data.get("tool_name") or "", data.get("tool_input"))
-    code = adapters.exit_code(agent, data.get("tool_response"))
+    command = agent.shell_command(data.get("tool_name") or "", data.get("tool_input"))
+    code = adapters.exit_code(data.get("tool_response"))
     if command is None or code is None:
         return 0
     prog = main_program(command)
@@ -1391,7 +1358,7 @@ def record_recipe(agent, data, root):
     os.remove(failure)
     if not isinstance(failed, dict) or failed.get("command") == command:  # 原指令重跑成功：沒有學到新方法
         return 0
-    record = {"time": time.strftime("%Y-%m-%d %H:%M:%S %z"), "agent": agent, "platform": sys.platform, "program": prog,
+    record = {"time": time.strftime("%Y-%m-%d %H:%M:%S %z"), "agent": agent.name, "platform": sys.platform, "program": prog,
               "failed": failed.get("command"), "failed_exit_code": failed.get("exit_code"), "succeeded": command}
     text = json.dumps(record, ensure_ascii=False, indent=1)
     name = hashlib.sha1((session_id + "\n" + text).encode("utf-8")).hexdigest()[:16] + ".json"
@@ -1399,17 +1366,22 @@ def record_recipe(agent, data, root):
     return 0
 
 
-def post_tool_use(agent, data, root):
-    if data.get("tool_name") == "AskUserQuestion":
-        record_answers(data, root)
-        return 0
+def warn_changed_data(agent, data, root, event):
     try:
-        changed = changed_data(root, data) if adapters.shell_command(agent, data.get("tool_name") or "", data.get("tool_input")) else []
+        changed = changed_data(root, data)
         if changed:
-            emit(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": DATA_CHANGED.format(
-                files="\n".join(changed))}}, ensure_ascii=False))
+            emit(agent.context(event, DATA_CHANGED.format(files="\n".join(changed))))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         sys.stderr.write("collab_hook: 真實資料比對失敗（%s），這次沒有檢查\n" % exc)
+
+
+def post_tool_use(agent, data, root):
+    answers = agent.answers(data)
+    if answers is not None:
+        record_answers(answers, data, root)
+        return 0
+    if agent.warns_after_tool and agent.shell_command(data.get("tool_name") or "", data.get("tool_input")):
+        warn_changed_data(agent, data, root, "PostToolUse")
     record_edits(agent, data, root)
     try:
         record_recipe(agent, data, root)
@@ -1575,7 +1547,7 @@ def record_edits(agent, data, root):
     if not isinstance(session_id, str) or not session_id:
         return 0
     cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else root
-    targets = [p for action, p in adapters.file_targets(agent, data.get("tool_name") or "", data.get("tool_input")) if action == "edit"]
+    targets = [p for action, p in agent.file_targets(data.get("tool_name") or "", data.get("tool_input")) if action == "edit"]
     if not targets:
         return 0
     store = close_round_store(root, session_id)
@@ -1650,8 +1622,8 @@ def new_edits(root, session_id, store, left):
     return any(m not in old for m in marks)
 
 
-def stop(data, root):
-    reply = {}
+def stop(agent, data, root):
+    reason = ""
     session_id = data.get("session_id")
     if isinstance(session_id, str) and session_id:
         store = close_round_store(root, session_id)
@@ -1671,8 +1643,8 @@ def stop(data, root):
                     notes += baseline_reminders(root, session_id, left)
                 except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                     sys.stderr.write("collab_hook: 開工基線比對失敗（%s），不列其他檔\n" % exc)
-                reply = {"decision": "block", "reason": "\n".join(notes)}
-    emit(json.dumps(reply, ensure_ascii=False))  # Codex 的 Stop 即使放行也要 JSON
+                reason = "\n".join(notes)
+    emit(agent.stop(reason))  # 有的工具即使放行也要 JSON
     return 0
 
 
@@ -1698,8 +1670,8 @@ def count_attempt(root, store, key):
 
 def gated_edit(agent, data, root, rels):
     """受保護檔。第 1 次擋下：規則檔要 agent 重想位置，契約檔要 agent 確認 user 已批准；
-    第 2 次 Claude 交給 user（ask），Codex 擋下要 agent 問 user；Codex 第 3 次起放行（user 已在問答裡同意）。
-    Claude 第 2 次起每次都 ask。key＝session＋檔案清單：每個檔各自計數，user 對 AGENTS.md 的同意不會順帶放行程序檔。"""
+    第 2 次能跳出同意視窗的交給 user，不能的擋下要 agent 問 user、第 3 次起放行（user 已在問答裡同意）。
+    能跳出視窗的第 2 次起每次都問。key＝session＋檔案清單：每個檔各自計數，user 對 AGENTS.md 的同意不會順帶放行程序檔。"""
     rules = [r for r in rels if is_rules_file(r)]
     contracts = [r for r in rels if not is_rules_file(r)]
     tail = DEFER.format(proposal=PROPOSAL_CONTRACT.format(path="、".join(contracts)) if contracts else "")
@@ -1710,19 +1682,19 @@ def gated_edit(agent, data, root, rels):
         attempts = count_attempt(root, RULES_STORE, session + "\n" + "\n".join(rels))
     except (OSError, ValueError) as exc:
         sys.stderr.write("collab_hook: 受保護檔次數紀錄無法使用（%s），照舊擋下\n" % exc)
-        return deny(REASON_GATE_BROKEN.format(path="、".join(rels)) + tail)
+        return deny(agent, REASON_GATE_BROKEN.format(path="、".join(rels)) + tail)
     if attempts == 1:
         first = (REASON_RULES_FIRST.format(path="、".join(rules)) if rules else "") + (
             REASON_CONTRACT_FIRST.format(path="、".join(contracts)) if contracts else "")
-        return deny(first + tail)
+        return deny(agent, first + tail)
     why = "；".join(
         ([REASON_RULES_WHY.format(path="、".join(rules))] if rules else [])
         + ([REASON_CONTRACT_WHY.format(path="、".join(contracts))] if contracts else [])
     )
-    if agent == "claude":
-        return deny("要改受保護的檔：" + why + "。" + CLAUDE_GATE_TAIL, decision="ask")
+    if agent.can_ask:
+        return deny(agent, "要改受保護的檔：" + why + "。" + GATE_TAIL, ask=True)
     if attempts == 2:
-        return deny("要改受保護的檔：" + why + "。" + REASON_GATE_CODEX + tail)
+        return deny(agent, "要改受保護的檔：" + why + "。" + REASON_GATE_NO_ASK + tail)
     return 0
 
 
@@ -1738,14 +1710,30 @@ def first_time(data, root, reason):
         return False
 
 
+def push_pass(root, ok):
+    """留下或收回「這次推送已經問過 user」的一次性記號；ok 是問過的那一種（main、force、delete），git_guard.py 只放行同一種。寫不進去時 git 的 pre-push 會再擋一次，不會少擋。"""
+    if git(["rev-parse", "--git-dir"], root) is None:
+        return
+    try:
+        path = git_dir_path(root, PUSH_PASS_STORE)
+        if ok:
+            write_atomic(path, ok + "\n")
+        elif os.path.isfile(path):
+            os.unlink(path)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        sys.stderr.write("collab_hook: 推送記號沒有更新（%s）\n" % exc)
+
+
 def pre_tool_use(agent, data, root, allow_push_main):
     tool_name = data.get("tool_name") or ""
     tool_input = data.get("tool_input")
     cwd = data.get("cwd") or root
-    command = adapters.shell_command(agent, tool_name, tool_input)
-    if agent == "claude" and tool_name in AGENT_TOOLS:
-        reason = check_agent(data, root)
+    command = agent.shell_command(tool_name, tool_input)
+    spawn = agent.spawned(data, root)
+    if spawn is not None:
+        reason = check_agent(agent, spawn, data, root)
     elif command is not None:
+        push_pass(root, None)  # 上一次問過但沒推的（user 拒絕）不能留給這一條用
         reason = check_shell(command, cwd, root, allow_push_main)
         if reason is REASON_PUSH_MAIN:
             # 推 main 的同意只管推 main：同一行還有 force push 就以它為準；其他提醒先說一次，說過仍要核對推送
@@ -1753,7 +1741,7 @@ def pre_tool_use(agent, data, root, allow_push_main):
             if isinstance(other, AskUser):
                 reason = other
             elif isinstance(other, DenyOnce) and first_time(data, root, other):
-                return deny(str(other))
+                return deny(agent, str(other))
     elif _BROWSER_TOOL.match(tool_name) and contains_file_url(tool_input):
         reason = _REASON_FILE_PREVIEW
     else:
@@ -1761,18 +1749,22 @@ def pre_tool_use(agent, data, root, allow_push_main):
     if isinstance(reason, GatedEdit):
         return gated_edit(agent, data, root, list(reason))
     if isinstance(reason, DenyOnce):
-        return deny(str(reason)) if first_time(data, root, reason) else 0
+        return deny(agent, str(reason)) if first_time(data, root, reason) else 0
+    pushing = next((kind for kind, r in PUSH_KINDS if reason is r), None)
     if reason is REASON_PUSH_MAIN:
         allowed, tail = push_allowed(data, root)
         if allowed:
+            push_pass(root, pushing)
             return 0
-        reason = AskUser(reason + tail, reason.codex_tail)
+        reason = AskUser(reason + tail, reason.no_ask_tail)
     if isinstance(reason, AskUser):
-        if agent == "claude":
-            return deny(reason + CLAUDE_ASK_TAIL, decision="ask")
-        return deny(reason + reason.codex_tail)
+        if agent.can_ask:
+            if pushing:
+                push_pass(root, pushing)
+            return deny(agent, reason + ASK_TAIL, ask=True)
+        return deny(agent, reason + reason.no_ask_tail)
     if reason:
-        return deny(reason)
+        return deny(agent, reason)
     return 0
 
 
@@ -1788,9 +1780,10 @@ def parse_args(argv):
             i += 1
         else:
             return None, False, "未知參數：%s" % argv[i]
-    if agent not in AGENTS:
-        return None, False, "--agent 必須是 %s" % " 或 ".join(AGENTS)
-    return agent, allow, None
+    try:
+        return adapters.load(agent), allow, None
+    except ValueError as exc:
+        return None, False, str(exc)
 
 
 HEARTBEAT_STORE = "collab-heartbeat"
@@ -1813,19 +1806,64 @@ def health(argv):
     if root is None:
         return fail("%s 不是 git 專案" % project)
     base = git_dir_path(root, HEARTBEAT_STORE)
-    for agent in AGENTS:
+    for agent in adapters.names() + ("generic",):
         path = os.path.join(base, agent)
         if os.path.isfile(path):
             with open(path, encoding="utf-8") as handle:
-                emit("%s：最後觸發 %s" % (agent, handle.read().strip()))
+                emit("%s：最後觸發 %s\n" % (agent, handle.read().strip()))
         else:
-            emit("%s：未觸發（沒裝、沒被信任或還沒開過 session）" % agent)
+            emit("" if agent == "generic" else "%s：未觸發（沒裝、沒被信任或還沒開過 session）\n" % agent)
+    return 0
+
+
+# ---- 沒有 hook 的工具：開工與收尾各跑一個指令 ----
+def start_command(argv):
+    root = git(["rev-parse", "--show-toplevel"], os.getcwd())
+    if argv or root is None:
+        return fail("用法：在 git 專案裡執行 --start（不接參數）")
+    code = os.urandom(4).hex()
+    data = {"session_id": code, "source": "startup"}
+    heartbeat(root, "generic", "start")
+    agent = adapters.Agent()
+    agent.loads_state = True  # AGENTS.md 已經要它自己讀
+    session_start(agent, data, root)
+    try:
+        snapshot_data(root, session_key(code))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        emit("真實資料沒有備份（%s），收尾時不會檢查它有沒有變。\n" % exc)
+    emit("開工代碼：%s\n回報前執行：python3 tools/hooks/collab_hook.py --finish %s\n%s\n" % (code, code, NOTE_HELP.format(key=session_key(code))))
+    return 0
+
+
+def finish_command(argv):
+    root = git(["rev-parse", "--show-toplevel"], os.getcwd())
+    if root is None or len(argv) != 1 or not re.match(r"[0-9a-f]{8}$", argv[0]):
+        return fail("用法：在 git 專案裡執行 --finish <開工時給的代碼>")
+    code = argv[0]
+    if not os.path.isfile(store_path(root, BASELINE_STORE, code)):
+        return fail("找不到開工代碼 %s 的紀錄：這個專案沒有用它開工過" % code)
+    heartbeat(root, "generic", "finish")
+    todo = [i for i in session_items(session_path(root, session_key(code)))[0] if i["kind"] == "todo"]
+    notes = baseline_reminders(root, code, [], repeat=True) + questions_reminder(root, code)
+    if todo:
+        notes.append(REMINDER_TODO.format(items=item_lines(todo)))
+    try:
+        changed = changed_data(root, {"session_id": code})
+        if changed:
+            notes.append(DATA_CHANGED.format(files="\n".join(changed)))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        notes.append("真實資料比對失敗（%s），自己確認有沒有被試跑或測試改到。" % exc)
+    emit(("回報前還有這些要處理：\n" + "\n".join(notes) if notes else "沒有待收尾的事，可以回報。") + "\n")
     return 0
 
 
 def main(argv):
     if argv[:1] == ["--health"]:
         return health(argv[1:])
+    if argv[:1] == ["--start"]:
+        return start_command(argv[1:])
+    if argv[:1] == ["--finish"]:
+        return finish_command(argv[1:])
     if argv[:1] == ["--skip-update"]:
         return skip_update(argv[1:])
     if argv[:1] == ["--note"]:
@@ -1839,23 +1877,26 @@ def main(argv):
         return fail("stdin 不是有效的 JSON：%s" % exc)
     if not isinstance(data, dict):
         return fail("stdin 的 JSON 不是物件")
+    data = agent.normalize(data)
     cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else os.getcwd()
     root = project_root(cwd)
     event = data.get("hook_event_name")
     try:
-        heartbeat(root, agent, event if isinstance(event, str) else "?")
+        heartbeat(root, agent.name, event if isinstance(event, str) else "?")
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         sys.stderr.write("collab_hook: 心跳沒有記下（%s）\n" % exc)
     if event == "SessionStart":
         return session_start(agent, data, root)
     if event == "UserPromptSubmit":
-        return user_prompt(data, root)
+        return user_prompt(agent, data, root)
     if event == "PreToolUse":
         return pre_tool_use(agent, data, root, allow_push_main)
     if event == "PostToolUse":
         return post_tool_use(agent, data, root)
     if event == "Stop":
-        return stop(data, root)
+        return stop(agent, data, root)
+    if event == "Continue":  # 沒辦法在工具跑完後注入文字的工具，改在下一次呼叫模型前說
+        warn_changed_data(agent, data, root, event)
     return 0
 
 

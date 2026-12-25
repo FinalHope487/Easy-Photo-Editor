@@ -1,49 +1,164 @@
-"""兩個 agent 的 hook 輸入差異，全部集中在這裡。
+"""各家 agent 工具的共同介面。
 
-核心（collab_hook.py）只呼叫這個模組，不直接判斷是哪個 agent。
-共用的部分（兩邊格式相同）：
-  - Bash 工具：tool_input.command 是指令（字串；有些版本是陣列，shell_command 會接成字串）
-需要各自處理的部分：
-  - 改檔工具：Claude 的 Edit／Write 給 tool_input.file_path，NotebookEdit 給 tool_input.notebook_path；
-    Codex 的 apply_patch 給 tool_input.command，內容是整段 patch 文字
-  - 讀檔工具：Claude 有 Read 工具；Codex 讀檔走 Bash，沒有 Read
+每一家一個檔 `agent_<名稱>.py`，裡面有 `AGENT = <Agent 的子類別>()`；核心（collab_hook.py）只透過這個介面做事，
+不寫任何一家的名字。要多支援一家，就在同一個目錄加一個 agent_<名稱>.py，並在 docs/agents/ 加同名的說明檔。
+
+這裡的預設值代表「沒有特別能力的工具」：不會自動載入 STATE.md、不能跳出同意視窗、看不到開代理的動作。
 """
+import importlib
+import json
+import os
 import re
 import shlex
+import sys
 
-SHELL_TOOLS = ("Bash", "PowerShell")
+HERE = os.path.dirname(os.path.abspath(__file__))
+UNKNOWN_MODEL = "?"
+SCRIPT = "tools/hooks/collab_hook.py"
 
-# apply_patch 的檔案標頭行。格式依 Codex 的 apply_patch 工具慣例撰寫，
-# 官方 hooks 文件只說明 tool_input.command 是 patch 文字，沒有列出標頭格式。
-# 解析不到任何路徑時，核心改用整段 patch 文字做保守比對，不依賴這個格式。
-_PATCH_HEADER = re.compile(
-    r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$",
-    re.M,
-)
+# 瀏覽器類 MCP 工具：collab_hook.py 用同一組字樣擋 file:// 開頁
+BROWSER_TOOLS = "mcp__.*(?:browser|playwright|devtools|cua_repl).*"
 
 
-def shell_command(agent, tool_name, tool_input):
-    """回傳要檢查的 shell 指令字串；不是 shell 工具就回傳 None。
+class Spawn:
+    """一次「開代理」。models 是每個代理的模型名稱：None＝沒填，UNKNOWN_MODEL＝看不出來。
+    repeats＝中階模型寫在會跑很多次的地方，數不出幾個。seen＝要一起告訴 agent 的補充。"""
 
-    官方文件只說 Bash 的 tool_input.command 是指令，沒有說型別。shell 工具有些版本把指令
-    寫成陣列（例如 ["bash", "-lc", "git push origin main"]），陣列就逐項加引號接成一個字串，
-    交給核心用同一套規則檢查，不能因為型別不是字串就整個放行。
-    """
-    if tool_name in SHELL_TOOLS and isinstance(tool_input, dict):
-        command = tool_input.get("command")
-        if isinstance(command, str):
-            return command
-        if isinstance(command, list) and command and all(isinstance(x, str) for x in command):
-            return " ".join(shlex.quote(x) for x in command)
-    return None
+    def __init__(self, models, kind="model", repeats=False, seen=""):
+        self.models, self.kind, self.repeats, self.seen = models, kind, repeats, seen
 
 
-def exit_code(agent, tool_response):
+class Agent:
+    name = ""  # --agent 的值，也是 docs/agents/ 的檔名
+    label = ""  # 給人看的名稱
+    loads_state = False  # 開工時已自動載入 STATE.md，不用再注入
+    can_ask = False  # hook 能不能跳出同意視窗
+    warns_after_tool = True  # 工具跑完後能不能把文字放進上下文
+    tiers = ()  # ((模型名稱裡的字, "low"｜"mid"｜"high"), ...)，由上往下比對
+    env = ()  # 這個工具執行指令時會設的環境變數：git hook 用來認出不是人在終端機
+    config = ""  # hook 設定檔的專案相對路徑
+    after_install = ""  # 裝完之後 user 還要做的事
+    switches = ()  # user 打出來只是打開某個模式的關鍵字，不算同意
+    entry_files = ()  # 這家專用的入口檔，文件檢查會看它引用的路徑
+
+    def check_docs(self, files, tracked, state_path, staged_text):
+        """commit 前檢查這家的入口檔，回傳問題清單。files 是這次暫存的檔，staged_text(路徑) 是要提交的內容。"""
+        return []
+
+    # ---- 讀進來的資料 ----
+    def normalize(self, data):
+        """把這家的 hook 輸入換成共同格式：hook_event_name、session_id、cwd、prompt、tool_name、tool_input、tool_response。"""
+        return data
+
+    def shell_command(self, tool_name, tool_input):
+        """要檢查的 shell 指令字串；不是 shell 工具就回傳 None。有些版本把指令寫成陣列，逐項加引號接起來一樣檢查。"""
+        if tool_name in ("Bash", "PowerShell") and isinstance(tool_input, dict):
+            command = tool_input.get("command")
+            if isinstance(command, str):
+                return command
+            if isinstance(command, list) and command and all(isinstance(x, str) for x in command):
+                return " ".join(shlex.quote(x) for x in command)
+        return None
+
+    def file_targets(self, tool_name, tool_input):
+        """[(動作, 路徑)]。動作是 "edit" 或 "read"，路徑可能是相對路徑。"""
+        return []
+
+    def patch_text(self, tool_name, tool_input):
+        """改檔工具給的是整段 patch 時回傳原文，供解析不到路徑時保守比對。"""
+        return None
+
+    def spawned(self, data, root):
+        """這次呼叫是在開代理就回傳 Spawn，不是就回傳 None。"""
+        return None
+
+    def answers(self, data):
+        """這次是問答工具時，回傳 user 選的或填的內容（字串清單）；不是就回傳 None。"""
+        return None
+
+    # ---- 印出去的回覆 ----
+    def context(self, event, text):
+        """把文字放進 agent 的上下文。"""
+        if event == "PostToolUse":
+            return json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}, ensure_ascii=False)
+        return text
+
+    def decision(self, reason, ask=False):
+        return json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "ask" if ask else "deny", "permissionDecisionReason": reason,
+        }}, ensure_ascii=False)
+
+    def stop(self, reason):
+        """reason 有內容就擋一次結束，沒有就放行。"""
+        return json.dumps({"decision": "block", "reason": reason} if reason else {}, ensure_ascii=False)
+
+    # ---- hook 設定檔 ----
+    def hooks(self, allow_push_main):
+        """{事件: [{"matcher": ..., "hooks": [...]}]}。"""
+        return {}
+
+    def merge(self, existing, allow_push_main, remove=False):
+        """回傳合併後的設定；只動自己的項目。existing 不是這家的格式就丟 ValueError。"""
+        if existing is None:
+            existing = {}
+        if not isinstance(existing, dict):
+            raise ValueError("最上層不是 JSON 物件")
+        hooks = existing.get("hooks", {})
+        if not isinstance(hooks, dict):
+            raise ValueError("hooks 不是物件")
+        ours, result, new_hooks = self.hooks(allow_push_main), dict(existing), {}
+        for event, groups in hooks.items():
+            if not isinstance(groups, list):
+                raise ValueError("hooks.%s 不是陣列" % event)
+            if event not in ours:
+                new_hooks[event] = groups
+                continue
+            kept, removed = [], False
+            for group in groups:
+                if isinstance(group, dict) and isinstance(group.get("hooks"), list):
+                    handlers = [h for h in group["hooks"] if not (isinstance(h, dict) and SCRIPT in str(h.get("command", "")))]
+                    if len(handlers) != len(group["hooks"]):
+                        removed = True
+                        if not handlers:
+                            continue
+                        group = dict(group, hooks=handlers)
+                kept.append(group)
+            if kept or not removed:
+                new_hooks[event] = kept
+        for event, groups in ({} if remove else ours).items():
+            new_hooks.setdefault(event, []).extend(groups)
+        result["hooks"] = new_hooks
+        return result
+
+    def tier(self, model):
+        """low、mid、high；沒填回傳 None，認不得回傳 other。"""
+        if not isinstance(model, str) or not model.strip():
+            return None
+        return next((tier for word, tier in self.tiers if word in model.lower()), "other")
+
+
+def sh_command(base, agent, allow_push_main):
+    """用 sh 啟動共用腳本。腳本缺檔時以結束碼 1 收場（非阻擋錯誤）；結束碼 2 代表「阻擋」，不能出現在這裡。"""
+    return "sh -c 'f=\"%s/%s\"; [ -f \"$f\" ] || { echo \"collab hook: 找不到 $f\" >&2; exit 1; }; exec python3 \"$f\" --agent %s%s'" % (
+        base, SCRIPT, agent, " --allow-push-main" if allow_push_main else "")
+
+
+def names():
+    """有哪幾家：看同目錄的 agent_<名稱>.py。"""
+    return tuple(sorted(n[len("agent_"):-3] for n in os.listdir(HERE) if re.match(r"agent_[a-z0-9]+\.py$", n)))
+
+
+def load(name):
+    if name not in names():
+        raise ValueError("--agent 必須是 %s" % " 或 ".join(names()))
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    return importlib.import_module("agent_" + name).AGENT
+
+
+def exit_code(tool_response):
     """shell 工具的結束碼；拿不到就回傳 None（呼叫端不記候選）。
-
-    兩個平台的 PostToolUse 是否帶結束碼、欄位叫什麼，官方文件都沒寫清楚，也還沒實機驗證，
-    所以只接受明確是整數的常見欄位，猜不到就當成不知道。
-    """
+    各家的 PostToolUse 是否帶結束碼、欄位叫什麼，官方文件都沒寫清楚，所以只接受明確是整數的常見欄位。"""
     if not isinstance(tool_response, dict):
         return None
     for holder in (tool_response, tool_response.get("metadata")):
@@ -54,156 +169,3 @@ def exit_code(agent, tool_response):
             if isinstance(value, int) and not isinstance(value, bool):
                 return value
     return None
-
-
-def file_targets(agent, tool_name, tool_input):
-    """回傳 [(動作, 路徑)]。動作是 "edit" 或 "read"，路徑可能是相對路徑。"""
-    if not isinstance(tool_input, dict):
-        return []
-    if agent == "claude":
-        if tool_name == "NotebookEdit":
-            path = tool_input.get("notebook_path")
-            return [("edit", path)] if isinstance(path, str) else []
-        path = tool_input.get("file_path")
-        if not isinstance(path, str):
-            return []
-        if tool_name in ("Edit", "Write", "MultiEdit"):
-            return [("edit", path)]
-        if tool_name == "Read":
-            return [("read", path)]
-        return []
-    if agent == "codex":
-        if tool_name == "apply_patch":
-            patch = tool_input.get("command")
-            if isinstance(patch, str):
-                found = [a or b for a, b in _PATCH_HEADER.findall(patch)]
-                return [("edit", p) for p in found]
-        return []
-    return []
-
-
-def patch_text(agent, tool_name, tool_input):
-    """Codex 的 apply_patch 原文；其他情況回傳 None。供保守比對使用。"""
-    if agent == "codex" and tool_name == "apply_patch" and isinstance(tool_input, dict):
-        patch = tool_input.get("command")
-        if isinstance(patch, str):
-            return patch
-    return None
-
-
-# ---- Claude 的 workflow 腳本：每個 agent() 用哪個模型 ----
-
-UNKNOWN_MODEL = "?"
-
-
-def _mask_js(text):
-    """把字串、樣板、註解、正規表示式換成等長空白（字串留一個 S），回傳（遮過的碼, {起點: 字面值}）。"""
-    out, literals, depth, i, size = list(text), {}, [], 0, len(text)
-
-    def wipe(start, end, mark=" "):
-        for k in range(start, min(end, size)):
-            out[k] = "\n" if text[k] == "\n" else " "
-        out[start] = mark
-
-    while i < size:
-        c = text[i]
-        if text.startswith("//", i) or text.startswith("/*", i):
-            end = text.find("\n" if text[i + 1] == "/" else "*/", i + 2)
-            end = size if end < 0 else end + (0 if text[i + 1] == "/" else 2)
-            wipe(i, end)
-        elif c == "/" and re.search(r"(?:^|[=(,:;!&|?{}\[\n>]|\breturn)\s*$", "".join(out[max(0, i - 40):i])):
-            end, in_class = i + 1, False
-            while end < size and text[end] != "\n" and (in_class or text[end] != "/"):
-                in_class = text[end] == "[" or (in_class and text[end] != "]")
-                end += 2 if text[end] == "\\" else 1
-            end += 1
-            wipe(i, end)
-        elif c in "'\"":
-            end = i + 1
-            while end < size and text[end] != c:
-                end += 2 if text[end] == "\\" else 1
-            literals[i] = text[i + 1:end]
-            end += 1
-            wipe(i, end, "S")
-        elif c == "`" or (c == "}" and depth and depth[-1] == 0):
-            if c == "}":
-                depth.pop()
-            end = i + 1
-            while end < size and text[end] != "`" and not text.startswith("${", end):
-                end += 2 if text[end] == "\\" else 1
-            if text.startswith("${", end):
-                depth.append(0)
-                end += 2
-            else:
-                if c == "`":
-                    literals[i] = text[i + 1:end]
-                end += 1
-            wipe(i, end, "S" if c == "`" else " ")
-        else:
-            if depth and c in "{}":
-                depth[-1] += 1 if c == "{" else -1
-            end = i + 1
-        i = end
-    return "".join(out), literals
-
-
-_MODEL_VALUE = re.compile(r"(?:model|S)\s*:\s*(S)\s*[,}]")
-_MODEL_KEY = re.compile(r"(?:model\b|S\s*:)")
-
-
-def _options_model(code, literals, start, end):
-    """agent() 第二個參數裡最外層的 model：字面值、None（沒寫）或 UNKNOWN_MODEL。"""
-    body = code[start:end].strip()
-    if not body:
-        return None
-    if body[0] != "{":
-        return UNKNOWN_MODEL
-    level, found, before = 0, None, ""
-    for at in range(start, end):
-        c = code[at]
-        if c in "([{":
-            level += 1
-        elif c in ")]}":
-            level -= 1
-        elif level == 1 and code.startswith("...", at):
-            return UNKNOWN_MODEL
-        elif level == 1 and before in ("{", ",") and _MODEL_KEY.match(code, at, end) and literals.get(at, "model") == "model":
-            value = _MODEL_VALUE.match(code, at, end)
-            found = literals.get(value.start(1), UNKNOWN_MODEL) if value else UNKNOWN_MODEL
-        if not c.isspace():
-            before = c
-    return found
-
-
-def _calls(code):
-    """每個左括號的位置 → (右括號位置, 最外層逗號位置)。沒關的括號不列。只掃一遍，壞腳本也不會變慢。"""
-    done, stack = {}, []
-    for at, c in enumerate(code):
-        if c in "([{":
-            stack.append((at, []))
-        elif c in ")]}" and stack:
-            start, commas = stack.pop()
-            done[start] = (at, commas)
-        elif c == "," and stack:
-            stack[-1][1].append(at)
-    return done
-
-
-def workflow_models(script):
-    """腳本裡每個 agent() 的模型。只認寫死在呼叫裡的；用變數、展開或別的 workflow 帶入時是 UNKNOWN_MODEL。
-    不是安全邊界：刻意把名稱拆開組出來的呼叫看不到，所以 workflow 仍要 user 同意。"""
-    code, literals = _mask_js(script)
-    models = [UNKNOWN_MODEL] * len(re.findall(r"(?<![\w$.])workflow\s*\(", code))
-    calls = _calls(code)
-    for name in re.finditer(r"(?<![\w$.])agent\b(\s*\()?", code):
-        if not name.group(1):
-            models.append(UNKNOWN_MODEL)
-            continue
-        close, commas = calls.get(name.end() - 1, (None, []))
-        if close is None:
-            models.append(None)
-        elif commas:
-            models.append(_options_model(code, literals, commas[0] + 1, commas[1] if len(commas) > 1 else close))
-        else:
-            models.append(UNKNOWN_MODEL if "..." in code[name.end():close] else None)
-    return models

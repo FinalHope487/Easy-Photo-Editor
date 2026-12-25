@@ -4,7 +4,7 @@
 只檢查這次暫存的檔案：
   1. 任意 Markdown 不超過 32 KiB
   2. STATE.md 不超過 6 KiB
-  3. CLAUDE.md 有匯入 AGENTS.md 與 STATE.md（CLAUDE.md 或 AGENTS.md 這次有動時才查）
+  3. 各家工具的入口檔有匯入規則檔（在 agent_<名稱>.py 的 check_docs，相關檔這次有動時才查）
   4. 產生區塊沒過期：Markdown 裡 `<!-- generated: 名稱 -->` 到 `<!-- /generated: 名稱 -->` 之間的內容，
      要等於 `python tools/gen/<名稱>.py` 印出的內容（只跑這次暫存檔裡出現的區塊）。腳本不存在只警告
   以上有問題時列出全部、以結束碼 1 擋下 commit；確定要略過時用 git commit --no-verify。
@@ -12,7 +12,9 @@
 專案文件的位置：.collab-kit-manifest 記 layout=docs 時，STATE.md 等在 docs/ 底下（大小與匯入檢查跟著換路徑；
 規則檔寫的 `STATE.md` 這類檔名，在 docs/ 底下找得到就不算斷掉）。
 
-另外有一項只警告、不擋 commit：專案文件（STATE.md、DECISIONS.md、QUESTIONS.md、ROADMAP、
+另外有兩項只警告、不擋 commit：
+  a. 新增了工具腳本（tools/ 或 scripts/ 底下、根目錄），STATE.md 與 README.md 都沒提到它：下次不會知道有這個工具
+  b. 專案文件（STATE.md、DECISIONS.md、QUESTIONS.md、ROADMAP、
 docs/procedures 等）裡用反引號寫的檔案路徑不存在。反引號裡的字串可能是分支名、URL 路徑或
 尚未建立的規劃路徑，誤報率高，不適合擋 commit。以 / 開頭的絕對路徑不檢查。
 腳本自己出錯（git 失敗等）也以 1 結束並說明原因：不能靜默放行，也不吞錯。
@@ -23,18 +25,23 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import collab_adapters as adapters  # noqa: E402
 
 MD_MAX = 32 * 1024
 STATE_MAX = 6 * 1024
 
 REF_CHECKED = re.compile(
-    r"^(CLAUDE\.md|AGENTS\.md|(docs/)?(STATE|DECISIONS|QUESTIONS|ROADMAP)\.md|(docs/)?ROADMAP/[^/]+\.md"
-    r"|docs/procedures/[^/]+\.md|docs/(plans/README|testing|cold-review|project-rules|spec)\.md)$"
+    r"^(AGENTS\.md|(docs/)?(STATE|DECISIONS|QUESTIONS|ROADMAP)\.md|(docs/)?ROADMAP/[^/]+\.md"
+    r"|docs/(?:procedures|agents)/[^/]+\.md|docs/(plans/README|testing|cold-review|project-rules|spec)\.md)$"
 )
 PROJECT_DOCS = ("STATE.md", "DECISIONS.md", "QUESTIONS.md", "ROADMAP.md", "ROADMAP", "DESIGN.md", "DESIGN.proposed.md")
 REF_ALLOW = re.compile(
     r"^(docs/troubleshooting\.md|docs/environment\.md|docs/spec\.proposed\.md|DESIGN(\.proposed)?\.md|docs/specs/.*|docs/plans/.+|\.github/.*|archive/)$"
 )
+ENTRY_FILES = tuple(f for name in adapters.names() for f in adapters.load(name).entry_files)
+TOOL = re.compile(r"^(?:(?:tools|scripts)/(?!hooks/|gen/)(?:[^/]+/)*)?[^/]+\.(?:py|js|mjs|ts|sh|ps1)$")
+TEST_NAME = re.compile(r"(?:^|/)(?:test_|conftest|__init__)|[._-]test\.|\.config\.|^setup\.py$")
 BACKTICK = re.compile(r"`([^` <>]+)`")
 GENERATED = re.compile(
     r"<!--[ \t]*generated:[ \t]*([\w-]+)[ \t]*-->[ \t]*\r?\n(.*?)<!--[ \t]*/generated:[ \t]*\1[ \t]*-->", re.S
@@ -93,49 +100,6 @@ def docs_layout():
         return False
 
 
-def imports(text):
-    """整行只有 @<路徑> 的匯入；略過 code fence（``` 與 ~~~，同字元且不短於開頭才算關閉）與 HTML 註解。"""
-    found, fence, in_comment = [], None, False
-    if text.startswith("﻿"):
-        text = text[1:]
-    for raw in text.replace("\r", "").split("\n"):
-        if fence:
-            m = re.match(r"^[ \t]*(`{3,}|~{3,})[ \t]*$", raw)
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1]:
-                fence = None
-            continue
-        line, out = raw, ""
-        while True:
-            if in_comment:
-                i = line.find("-->")
-                if i < 0:
-                    line = ""
-                    break
-                line, in_comment = line[i + 3:], False
-            else:
-                i = line.find("<!--")
-                if i < 0:
-                    break
-                out += line[:i]
-                rest = line[i + 4:]
-                j = rest.find("-->")
-                if j < 0:
-                    line, in_comment = "", True
-                    break
-                line = rest[j + 3:]
-        line = out + line
-        m = re.match(r"^[ \t]*(`{3,}|~{3,})", line)
-        if m:
-            fence = (m.group(1)[0], len(m.group(1)))
-            continue
-        if re.fullmatch(r"@\S+\s*", line):
-            name = line.strip()[1:]
-            while name.startswith("./"):
-                name = name[2:]
-            found.append(name)
-    return found
-
-
 def referenced_paths(text):
     refs = set()
     for token in BACKTICK.findall(text):
@@ -168,7 +132,7 @@ def run():
             problems.append("%s 有 %d 位元組，超過 6 KiB 上限，請刪去沿革與過時內容" % (path, size))
 
     for path in files:
-        if not REF_CHECKED.match(path):
+        if not REF_CHECKED.match(path) and path not in ENTRY_FILES:
             continue
         text = staged_blob(path).decode("utf-8", "replace")
         for ref in referenced_paths(text):
@@ -194,12 +158,16 @@ def run():
             if generators[name].strip() != body.strip():
                 problems.append("%s 的產生區塊 %s 過期：跑 python %s --write 後重新 git add" % (path, name, script))
 
-    # 查要提交的版本（index），不是工作目錄：工作目錄改好卻沒 add 的匯入不會進 commit
-    if ("CLAUDE.md" in files or "AGENTS.md" in files) and "CLAUDE.md" in tracked:
-        found = imports(staged_blob("CLAUDE.md").decode("utf-8", "replace"))
-        for need in ("AGENTS.md", state_path):
-            if need not in found:
-                problems.append("CLAUDE.md 沒有整行 @%s 匯入" % need)
+    # 各家工具自己的檢查（例如入口檔有沒有匯入規則檔），寫在 agent_<名稱>.py
+    for name in adapters.names():
+        problems += adapters.load(name).check_docs(files, tracked, state_path, lambda p: staged_blob(p).decode("utf-8", "replace"))
+
+    state_text = "".join(staged_blob(p).decode("utf-8", "replace") for p in (state_path, "README.md") if p in tracked)
+    if state_path in tracked:
+        added = [p for p in git(["diff", "--cached", "--name-only", "--diff-filter=A", "-z"]).split("\0") if p]
+        for path in added:
+            if TOOL.match(path) and not TEST_NAME.search(path) and os.path.basename(path) not in state_text:
+                warnings.append("新增的 %s 沒有寫進 %s〈檔案地圖〉。以後還會再用就補一列入口並一起提交；只用一次就不用（只警告，不擋 commit）" % (path, state_path))
 
     if warnings:
         sys.stderr.write("collab pre-commit 警告：\n")

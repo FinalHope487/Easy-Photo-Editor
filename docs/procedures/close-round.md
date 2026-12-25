@@ -17,6 +17,7 @@ commit 前寫完，和這一輪的改動一起提交。冷審查之後才產生�
 | 有新的待決問題，或 user 答了題 | 照 `docs/procedures/questions.md` |
 | 碰到會重複出現的錯誤或環境坑 | 記到 `docs/troubleshooting.md`（不存在就建）。hook 收到的「先失敗後成功」候選不在這裡寫，另依 `docs/procedures/chores.md` 處理 |
 | 任務跨多輪 | 寫交接摘要與目前進度 |
+| 新做了以後還會再用的流程或工具 | `STATE.md`〈檔案地圖〉加一列指向它的入口，下次才找得到 |
 
 沒有條件成立就不寫任何紀錄。不寫 devlog、不寫基線：`git log` 就是紀錄。
 整理 `ROADMAP.md`、`QUESTIONS.md` 之類與任務無關的事不在這裡做，見 `docs/procedures/chores.md`。

@@ -27,7 +27,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(?:Bash|PowerShell|apply_patch|mcp__.*(?:browser|playwright|devtools|cua_repl).*)$",
+        "matcher": "^(?:Bash|PowerShell|apply_patch|(?:.*[._])?spawn_agent|mcp__.*(?:browser|playwright|devtools|cua_repl).*)$",
         "hooks": [
           {
             "type": "command",
