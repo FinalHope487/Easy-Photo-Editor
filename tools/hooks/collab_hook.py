@@ -1391,7 +1391,7 @@ def post_tool_use(agent, data, root):
 
 
 # ---- 真實資料保護（UserPromptSubmit 備份、PostToolUse 比對）----
-# 指令跑之前看不出會寫哪些檔，所以不擋：每則 user 訊息先備份，指令跑完發現變了就告訴 agent。
+# 指令跑之前看不出會寫哪些檔：每則 user 訊息先備份，指令跑完發現變了就告訴 agent；執行前的提醒見下面〈試跑專案程式前先擋一次〉。
 
 DATA_STORE = "collab-data"
 DATA_KEEP = 5  # 每個檔留幾份不同內容
@@ -1462,7 +1462,12 @@ def snapshot_data(root, key):
     old, index = load_data_index(index_path), {}
     if os.path.isfile(index_path):
         os.unlink(index_path)  # 這次沒做完時，不能留著上一輪的起點叫 agent 還原
-    for rel in data_files(root):
+    names, names_path = data_files(root), files_list_path(base, key)
+    if names:
+        write_atomic(names_path, json.dumps(names, ensure_ascii=False))
+    elif os.path.isfile(names_path):
+        os.unlink(names_path)
+    for rel in names:
         path = os.path.join(root, rel)
         try:
             info = os.stat(path)
@@ -1521,6 +1526,240 @@ def changed_data(root, data):
 def data_copy(base, name):
     copy = os.path.join(base, name)
     return copy.replace(os.sep, "/") if os.path.isfile(copy) else "備份已被較新的版本取代，不要還原"
+
+
+# ---- 試跑專案程式前先擋一次（PreToolUse）----
+# 真實資料有沒有，看這一輪備份時記下的檔名清單，不在每條指令重掃 git。
+# 這是提醒，不是保護：判斷不出目錄或腳本時放行。
+
+DATA_RUN_STORE = "collab-data-run"
+REASON_DATA_RUN = (
+    "這個專案有不在 git 裡的真實資料：{files}。這條指令會執行專案自己的程式，可能寫到它們。"
+    "先把專案複製到新的暫存資料夾（`mktemp -d`），在那裡跑。user 本來就要你操作這些真實資料，或你確定只讀不寫，原指令再執行一次會放行。"
+)
+REASON_DATA_TEST = (
+    "這個專案有不在 git 裡的真實資料：{files}。跑測試前先確認測試不會寫到它們（改過函式簽章後，舊測試可能寫進真實檔案）；"
+    "不確定就把專案複製到新的暫存資料夾（`mktemp -d`）跑。確認過再執行一次會放行，本 session 之後的測試不再提醒。"
+)
+_CD_PROGRAMS = {"cd", "chdir", "pushd", "set-location", "sl", "push-location"}
+_TEST_PROGRAMS = {"pytest", "py.test", "jest", "vitest", "mocha", "ava"}
+_PACKAGE_MANAGERS = {"npm", "pnpm", "yarn", "bun"}
+_STATIC_SCRIPTS = re.compile(r"^(build|lint|typecheck|type-check|tsc|check|format|fmt)($|[:\-])")
+_SCRIPT_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".ps1", ".bat", ".cmd")
+_UV_VALUE_OPTS = {"--with", "--with-requirements", "-p", "--python", "--env-file", "--extra", "--group", "--package", "--project"}
+
+
+def files_list_path(base, key):
+    return os.path.join(base, key + ".files.json")
+
+
+def data_names(root, data):
+    session_id = session_id_of(data, root)
+    if session_id is None:
+        return []
+    path = files_list_path(git_dir_path(root, DATA_STORE), session_key(session_id))
+    names = load_data_index(path)
+    return names if isinstance(names, list) else []
+
+
+def _local_path(arg, cwd):
+    """指令裡的路徑換成絕對路徑；含變數、或相對路徑而目前目錄未知時回傳 None。"""
+    if not arg or arg == "-" or "$" in arg or "%" in arg:
+        return None
+    if os.name == "nt":
+        arg = re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:", arg)  # Git Bash 的 /c/...
+    arg = os.path.expanduser(arg)
+    if os.path.isabs(arg):
+        return arg
+    return os.path.join(cwd, arg) if cwd else None
+
+
+def _inside(arg, cwd, root):
+    """在專案裡就回傳相對路徑，否則 None。"""
+    path = _local_path(arg, cwd)
+    rels = rels_to_root(path, cwd or root, root) if path else []
+    return rels[0] if rels else None
+
+
+def _skip_options(args, with_value):
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "-":
+        i += 2 if args[i] in with_value else 1
+    return args[i:]
+
+
+def _script_target(arg, cwd, root):
+    rel = _inside(arg, cwd, root)
+    if rel is None or rel == "tools/outline.py" or rel.startswith("tools/hooks/") \
+            or re.search(r"(^|/)(node_modules|\.venv|venv)/", rel):
+        return []
+    name = rel.rsplit("/", 1)[-1].lower()
+    if re.search(r"(^|/)(tests?|__tests__)/", rel) or re.search(r"^test_|_test\.py$|\.(test|spec)\.[cm]?[jt]sx?$", name):
+        return ["test"]
+    return ["run:" + rel]
+
+
+def _test_target(args, cwd, root):
+    """測試指令：有指到路徑就看路徑，沒有就看目前目錄。"""
+    paths = [p for p in (_local_path(a.split("::")[0], cwd) for a in _positional(args)) if p and os.path.exists(p)]
+    if paths:
+        return ["test"] if any(_inside(p, cwd, root) is not None for p in paths) else []
+    return ["test"] if _inside(".", cwd, root) is not None else []
+
+
+def _code_target(code, cwd, root, names):
+    """python -c、node -e 的內容提到資料檔才算。"""
+    text = re.sub(r"\\+", "/", code)
+    if not any(n in text or n.rsplit("/", 1)[-1] in text for n in names):
+        return []
+    if _inside(".", cwd, root) is None and root.replace("\\", "/") not in text:
+        return []
+    return ["run:code " + hashlib.sha1(code.encode("utf-8")).hexdigest()[:8]]
+
+
+def _module_target(module, args, cwd, root):
+    if module in ("pytest", "unittest"):
+        return _test_target(args, cwd, root)
+    base = module.replace(".", "/")
+    for candidate in (base + ".py", base + "/__main__.py", "src/" + base + ".py", "src/" + base + "/__main__.py"):
+        path = _local_path(candidate, cwd)
+        if path and os.path.isfile(path):
+            return _script_target(path, cwd, root)
+    return []
+
+
+def _python_targets(args, cwd, root, names, command):
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-c", "-m") and i + 1 < len(args):
+            if a == "-c":
+                return _code_target(args[i + 1], cwd, root, names)
+            return _module_target(args[i + 1], args[i + 2:], cwd, root)
+        if a == "-" or a.startswith("<"):
+            break
+        if not a.startswith("-"):
+            return _script_target(a, cwd, root)
+        i += 2 if a in ("-X", "-W") else 1
+    return _code_target(command, cwd, root, names)  # 從 stdin 讀程式（heredoc、管線）
+
+
+def _package_targets(prog, args, cwd, root):
+    for i, a in enumerate(args[:-1]):
+        if a in ("--prefix", "-C", "--dir", "--cwd"):
+            cwd = _local_path(args[i + 1], cwd)
+            args = args[:i] + args[i + 2:]
+            break
+    if "--" in args:
+        args = args[:args.index("--")]
+    pos = _positional(args)
+    if not pos or _inside(".", cwd, root) is None:
+        return []
+    sub, name = pos[0], None
+    if sub in ("test", "t") or sub.startswith("test:"):
+        return ["test"]
+    if sub in ("run", "run-script") and len(pos) > 1:
+        name = pos[1]
+    elif sub == "start":
+        name = sub
+    elif prog != "npm":  # yarn seed、pnpm seed：只認 package.json 裡有的 script
+        try:
+            with open(os.path.join(cwd, "package.json"), encoding="utf-8") as handle:
+                name = sub if sub in (json.load(handle).get("scripts") or {}) else None
+        except (OSError, ValueError, AttributeError):
+            name = None
+    if name is None or _STATIC_SCRIPTS.match(name):
+        return []
+    return ["test"] if name.startswith("test") else ["run:%s run %s" % (prog, name)]
+
+
+def run_targets(tokens, cwd, root, names, command):
+    """一個簡單指令會跑到專案的什麼：[] 不算，"test" 是測試，"run:…" 是腳本或模組。"""
+    program, args = tokens[0], tokens[1:]
+    prog = _prog(program)
+    if prog == "timeout":  # timeout [選項] 秒數 指令
+        rest = _skip_options(args, {"-s", "-k", "--signal", "--kill-after"})[1:]
+        return run_targets(rest, cwd, root, names, command) if rest else []
+    if prog in ("uv", "poetry", "pipenv", "pdm", "rye") and args[:1] == ["run"]:
+        rest = args[1:]
+        while rest and rest[0].startswith("-") and rest[0] != "-m":
+            if rest[0] == "--directory" and len(rest) > 1:
+                cwd = _local_path(rest[1], cwd)
+                rest = rest[2:]
+            else:
+                rest = rest[2 if rest[0] in _UV_VALUE_OPTS else 1:]
+        if rest[:1] == ["-m"]:
+            return _module_target(rest[1], rest[2:], cwd, root) if len(rest) > 1 else []
+        if not rest:
+            return []
+        if rest[0].endswith(".py"):
+            return _script_target(rest[0], cwd, root)
+        return run_targets(rest, cwd, root, names, command)
+    if prog in ("npx", "bunx") or (prog in ("npm", "pnpm", "yarn") and args[:1] in (["exec"], ["dlx"])):
+        rest = _skip_options(args if prog in ("npx", "bunx") else args[1:], {"-p", "--package"})
+        return run_targets(rest, cwd, root, names, command) if rest else []
+    if prog == "python":
+        return _python_targets(args, cwd, root, names, command)
+    if prog in ("node", "nodejs", "tsx", "ts-node", "deno") or (prog == "bun" and args[:1] and args[0].endswith(_SCRIPT_SUFFIXES)):
+        if "--check" in args or (prog == "node" and "-c" in args):
+            return []
+        if "--test" in args:
+            return _test_target(args, cwd, root)
+        for i, a in enumerate(args[:-1]):
+            if a in ("-e", "-p", "--eval", "--print"):
+                return _code_target(args[i + 1], cwd, root, names)
+        rest = _skip_options(args, {"-r", "--require", "--import", "--loader"})
+        if prog == "deno" and rest:
+            if rest[0] == "test":
+                return _test_target(rest[1:], cwd, root)
+            if rest[0] != "run":
+                return []
+            rest = _skip_options(rest[1:], set())
+        if prog == "tsx" and rest[:1] == ["watch"]:
+            rest = rest[1:]
+        return _script_target(rest[0], cwd, root) if rest else []
+    if prog in _PACKAGE_MANAGERS:
+        return _package_targets(prog, args, cwd, root)
+    if prog in _TEST_PROGRAMS or (prog == "playwright" and args[:1] == ["test"]):
+        return _test_target(args, cwd, root)
+    if prog in ("cargo", "go", "make", "just"):
+        sub = _positional(args)[:1]
+        if sub == ["test"]:
+            return _test_target([], cwd, root)
+        if sub == ["run"] and prog in ("cargo", "go") and _inside(".", cwd, root) is not None:
+            return ["run:%s run" % prog]
+        return []
+    if prog in _SHELLS:
+        if any(a.lower() in _SHELL_PAYLOAD_FLAGS for a in args):
+            return []  # 內容已由 _simple_commands 另外展開
+        lowered = [a.lower() for a in args]
+        rest = args[lowered.index("-file") + 1:] if "-file" in lowered else _positional(args)
+        return _script_target(rest[0], cwd, root) if rest else []
+    if ("/" in program or "\\" in program) and program.lower().endswith(_SCRIPT_SUFFIXES):
+        return _script_target(program, cwd, root)
+    return []
+
+
+def trial_run(command, cwd, root, data):
+    """回傳（要記的 key 清單, 擋下的理由）；不必擋回傳 ([], None)。"""
+    names = data_names(root, data)
+    if not names:
+        return [], None
+    keys, stack = [], []
+    for tokens in _simple_commands(command) or []:
+        prog = _prog(tokens[0])
+        if prog in _CD_PROGRAMS:
+            stack.append(cwd)
+            rest = [a for a in tokens[1:] if not a.startswith("-") and a.lower() != "/d"]
+            cwd = _local_path(rest[0], cwd) if rest else None
+        elif prog in ("popd", "pop-location"):
+            cwd = stack.pop() if stack else None
+        else:
+            keys += [k for k in run_targets(tokens, cwd, root, names, command) if k not in keys]
+    if not keys:
+        return [], None
+    reason = REASON_DATA_TEST if keys == ["test"] else REASON_DATA_RUN
+    return keys, reason.format(files=shown_list(names))
 
 
 # ---- 收尾提醒（PostToolUse 記錄、Stop 檢查）----
@@ -1735,6 +1974,17 @@ def pre_tool_use(agent, data, root, allow_push_main):
     elif command is not None:
         push_pass(root, None)  # 上一次問過但沒推的（user 拒絕）不能留給這一條用
         reason = check_shell(command, cwd, root, allow_push_main)
+        if not reason or isinstance(reason, (AskUser, DenyOnce)):
+            try:
+                keys, why = trial_run(command, cwd, root, data)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                sys.stderr.write("collab_hook: 試跑檢查失敗（%s），放行\n" % exc)
+                keys, why = [], None
+            # 每個 key 都要記，不能短路
+            if [k for k in keys if first_time(data, root, DenyOnce(why, DATA_RUN_STORE, k))]:
+                if isinstance(reason, DenyOnce) and first_time(data, root, reason):
+                    why = reason + "\n" + why
+                return deny(agent, why)
         if reason is REASON_PUSH_MAIN:
             # 推 main 的同意只管推 main：同一行還有 force push 就以它為準；其他提醒先說一次，說過仍要核對推送
             other = check_shell(command, cwd, root, True)
