@@ -1,12 +1,12 @@
 # collab-kit-init 安裝清單：kit 擁有、每次整份覆寫的檔（md5，去 CR）。專案不要改這個檔
 # option: hooks=1 design=1 allow-push-main=0 quota-notice=1 layout=root
-# kit: eb5dc15f33f7bab765dd7f515738e17bfd5f890f https://github.com/FinalHope487/collab-kit-init.git
+# kit: 7e0fac3a6f6dcdd657d4606698f6f81ffe7d50ff https://github.com/FinalHope487/collab-kit-init.git
 22a2d5df9460d95bef558eab5545760d  .claude/skills/quota-notice/.claude-plugin/plugin.json
 dd2e47dc7b69fe8655b40763b35227e0  .claude/skills/quota-notice/.gitignore
 fe84519d7a9fd3ce61615dc24f89a4ba  .claude/skills/quota-notice/hooks/hooks.json
 0dca3763890010d77266fbb7701372a4  .claude/skills/quota-notice/hooks/register.ts
 036cfec8b44209255f2bbd2ad75051a4  .claude/skills/quota-notice/types/index.d.ts
-7ebb4f354c71d0b118e716335935c955  .collab-kit-version
+732e8ab351f11b3497dcdd367856e949  .collab-kit-version
 a054c06b860fe8d14350269c41491087  AGENTS.md
 da37d8004e68476131bb4b089a4a455b  docs/agents/agy.md
 bf3233f184ee83c887812e323e0ed1a4  docs/agents/claude.md
