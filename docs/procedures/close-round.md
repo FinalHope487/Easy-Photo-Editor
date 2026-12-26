@@ -43,7 +43,7 @@ commit 前寫完，和這一輪的改動一起提交。冷審查之後才產生�
 
 ## push
 
-推到目前分支：`git push origin <目前分支>`。推 `main` / `master` 或預設分支前，先看 `docs/project-rules.md` 有沒有明寫放行，或 user 這一輪有沒有叫你推到該分支；都沒有才問 user。`git remote -v` 是空的就不必問。force push 屬〈必須先問 user〉，未經同意不執行。
+推到目前分支：`git push origin <目前分支>`。推 `main` / `master` 或預設分支前，先看 `docs/project-rules.md` 有沒有明寫放行、`python3 tools/hooks/grants.py` 列的長期授權有沒有涵蓋，或 user 這一輪有沒有叫你推到該分支；都沒有才問 user。`git remote -v` 是空的就不必問。force push 屬〈必須先問 user〉，未經同意不執行。
 
 符合下列條件時主動 push，不另行詢問是否執行：
 

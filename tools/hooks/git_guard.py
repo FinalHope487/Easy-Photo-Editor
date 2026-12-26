@@ -4,7 +4,7 @@
     git_guard.py push <remote> <url>   從 stdin 讀 git 給的「本地 ref、本地 commit、遠端 ref、遠端 commit」
     git_guard.py commit                檢查這次暫存的內容
 
-擋：推到 main／master／預設分支（清單記 allow-push-main=1 時不擋）、force push、刪除遠端的這些分支、提交金鑰檔或金鑰內容。
+擋：推到 main／master／預設分支（清單記 allow-push-main=1，或 grants.py 的長期授權放行時不擋）、force push、刪除遠端的這些分支、提交金鑰檔或金鑰內容。
 放行的方式，依序看：
   1. 有 hook 的 agent 已經問過 user：collab_hook.py 會在 git 目錄留一次性記號，用掉就刪
   2. 環境變數 COLLAB_USER_OK 有 user 的原話：放行並記在 git 目錄的 collab-user-ok.log
@@ -32,9 +32,9 @@ KEYS = re.compile(
 )
 
 
-def pushes(root, lines):
+def pushes(root, lines, url=""):
     """逐條看要推什麼，回傳需要 user 同意的 [(種類, 原因)]。種類和 collab_hook.py 的 PUSH_KINDS 相同。"""
-    allow_main = core.manifest_option(root, "allow-push-main") == "1"
+    allow_main = core.may_push_main([url], core.manifest_option(root, "allow-push-main") == "1")
     protected, reasons = core.protected_branches(root), []
     for line in lines:
         if not line.strip():
@@ -122,7 +122,7 @@ def main(argv):
         return core.fail("用法：git_guard.py push|commit（在 git 專案裡）")
     pushing = argv[0] == "push"
     if pushing:  # git 給的是 UTF-8，不能用系統碼頁讀
-        needed = pushes(root, sys.stdin.buffer.read().decode("utf-8", "replace").splitlines())
+        needed = pushes(root, sys.stdin.buffer.read().decode("utf-8", "replace").splitlines(), (argv[2:3] or [""])[0])
         kinds, reasons = {kind for kind, _ in needed}, [text for _, text in needed]
     else:
         kinds, reasons = set(), secrets(root)

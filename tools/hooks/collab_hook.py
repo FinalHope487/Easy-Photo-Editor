@@ -37,7 +37,7 @@
                 session 清單還有「待做」時也擋一次，每則 user 訊息之後最多一次；「等候」不擋。
                 stop_hook_active（已續跑過一次）或 background_tasks（只是暫停等背景工作）時不擋
   PreToolUse    - Bash／PowerShell：
-                  · git push 到 main / master／預設分支（--allow-push-main 時略過）與 force push：需要 user 同意；
+                  · git push 到 main / master／預設分支（--allow-push-main 或長期授權放行時略過）與 force push：需要 user 同意；
                     user 這一輪就叫 agent 推 main 時，用 --note allow push 登記原話後放行（force push 不適用）
                   · 用 file:// 開本機頁面：擋下
                   · 跑全套測試（docs/testing.md 的 `<!-- collab:full-suite: 指令 -->` 清單，加上不帶範圍的
@@ -88,6 +88,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import collab_adapters as adapters  # noqa: E402
+import grants  # noqa: E402
 
 STATE_MAX_CHARS = 9000  # 注入內容的上限有的工具是 10,000 字元，留一點餘裕
 STATE_MAX_BYTES = 6144  # 規則檔〈撰寫文件〉的 STATE.md 上限；doc_check.py 在 commit 時同樣檢查
@@ -123,6 +124,9 @@ NO_ASK_TAIL = "請用內建問答工具向 user 確認；user 同意後，由 us
 REASON_PUSH_MAIN = AskUser("需 user 同意：push 到 main / master 或預設分支（規則檔〈必須先問 user〉）。", NO_ASK_TAIL)
 REASON_FORCE = AskUser("需 user 同意：force push（規則檔〈必須先問 user〉）。", NO_ASK_TAIL)
 REASON_DELETE_MAIN = AskUser("需 user 同意：刪除遠端的 main / master 或預設分支（救不回來時等同遺失資料）。", NO_ASK_TAIL)
+REASON_GRANT = AskUser(
+    "需 user 同意：這會新增或改動 user 的長期授權，之後所有專案都不再問。", "請 user 自己在終端機執行這行指令。"
+)
 REASON_SECRET = AskUser(
     "需 user 同意：讀取、寫入或提交 .env、金鑰、憑證類檔案（規則檔〈必須先問 user〉）。",
     "請用內建問答工具向 user 確認；user 同意後，由 user 自己處理。",
@@ -309,6 +313,51 @@ def protected_branches(cwd):
     return names
 
 
+# 會讓推送的地方和 hook 看到的不同：這種指令不套用長期授權，照原本的規定
+_ODD_PUSH = re.compile(
+    r"(?:^|[\s;&|({\"'])(?:cd|chdir|pushd|popd|sl|set-location|push-location|alias|eval|export|source)\s|--(?:repo|git-dir|work-tree)\b"
+    r"|\benv\s+(?:-C|--chdir)|\bsubmodule\s+foreach\b|\bGIT_\w+|\bgit\s+(?:-|config\b|remote\s+(?:add|set|rename|rm|remove)\b)|\$\(|`", re.I)
+_LEADING_CD = re.compile(r"\s*(?:cd\s+(?P<cd>\"[^\"$`]+\"|'[^']+'|[^\s\"'$`;&|~*?\\-][^\s\"'$`;&|*?\\]*)\s*&&\s*)?(?P<rest>.*)", re.S)
+_GIT_DIR_OPTION = re.compile(r"\bgit\s+-C\s+(\"[^\"$`]+\"|'[^']+'|[^\s\"'$`;&|~*?\\-][^\s\"'$`;&|*?\\]*)(?=\s+push\b)")
+
+
+def push_place(command, cwd):
+    """推送是在哪個資料夾執行的。只認最常見的兩種寫法：開頭 `cd 路徑 &&`、`git -C 路徑 push`；看不準回傳 None。"""
+    match = _LEADING_CD.fullmatch(command)
+    moved = [match.group("cd")] if match.group("cd") else []
+    inside = _GIT_DIR_OPTION.findall(match.group("rest"))
+    rest = _GIT_DIR_OPTION.sub("git", match.group("rest"))
+    if _ODD_PUSH.search(rest) or len(set(inside)) > 1 or inside and len(_PUSH.findall(rest)) != len(inside):
+        return None
+    for path in moved + inside[:1]:
+        path = path.strip("\"'")
+        if os.name == "nt":
+            path = re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:", path)
+        cwd = os.path.join(cwd, path)
+    return cwd if os.path.isdir(cwd) else None
+
+
+def push_urls(remote, cwd):
+    """這次會推到的所有網址。沒寫 remote 時照 git 的順序找。"""
+    if remote and re.search(r"[:/\\]", remote):
+        return [remote, git(["ls-remote", "--get-url", remote], cwd) or ""]  # 後者套用 insteadOf
+    if not remote:
+        branch = git(["symbolic-ref", "--short", "-q", "HEAD"], cwd) or ""
+        remote = next((r for r in (git(["config", key], cwd) for key in (
+            "branch.%s.pushRemote" % branch, "remote.pushDefault", "branch.%s.remote" % branch)) if r), "origin")
+    return (git(["remote", "get-url", "--push", "--all", remote], cwd) or "").splitlines()
+
+
+def may_push_main(urls, allowed):
+    """長期授權優先於專案清單的 allow-push-main；授權檔讀不出來就照專案清單，不當成放行。"""
+    try:
+        decision = grants.decide("push-main", urls)
+    except (OSError, ValueError) as exc:
+        sys.stderr.write("collab_hook: 長期授權讀不出來（%s）\n" % exc)
+        decision = None
+    return allowed if decision is None else decision == "allow"
+
+
 def check_push(command, cwd, allow_push_main):
     for match in _PUSH.finditer(command):
         raw = [t.strip("'\")") for t in match.group(2).split()]
@@ -343,9 +392,10 @@ def check_push(command, cwd, allow_push_main):
         gone = {re.sub(r"^:?(?:(?:refs/)?heads/)?", "", t) for t in args[1:] if delete or t.startswith(":")}
         if gone & set(protected_branches(cwd)):
             return REASON_DELETE_MAIN
-        if allow_push_main:
-            continue
         positional = [t for t in args if not t.startswith("-")]
+        place = push_place(command, cwd)
+        if may_push_main(push_urls(positional[0] if positional else "", place) if place else [], allow_push_main):
+            continue
         refspecs = positional[1:]
         current = git(["symbolic-ref", "--short", "-q", "HEAD"], cwd)
         protected = protected_branches(cwd)
@@ -554,15 +604,36 @@ _NOTE_COMMAND = re.compile(
     r"\s*(?:python3?|py) tools/hooks/collab_hook\.py --note [0-9a-f]{8}(?: (?:[\w-]+|'[^'\u2018-\u201b\\\r\n]*'))+\s*")
 
 
+def loosens_grants(commands):
+    """grants.py 加入授權，或撤銷「照樣要問」的例外。撤銷授權是收緊，不用問。"""
+    for tokens in commands or []:
+        at = next((i for i, t in enumerate(tokens) if _program_name(t) in ("grants.py", "grants")), None)
+        if at is None:
+            continue
+        args = tokens[at + 1:]
+        if args[:2] == ["add", "allow"]:
+            return True
+        if args[:1] == ["remove"] and args[1:2]:
+            try:
+                if grants.load()[int(args[1]) - 1]["decision"] == "ask":
+                    return True
+            except (OSError, ValueError, IndexError):
+                return True
+    return False
+
+
 def check_shell(command, cwd, root, allow_push_main):
     if _NOTE_COMMAND.fullmatch(command):  # 引用的 user 原話裡有 git push，不算推送
         return None
     if _opens_file_url(command):
         return _REASON_FILE_PREVIEW
-    reason = check_push(command, cwd, allow_push_main)
-    if reason:
-        return reason
     commands = _simple_commands(command)
+    granting = loosens_grants(commands)
+    reason = check_push(command, cwd, allow_push_main)
+    if reason:  # 兩件事分開問，不讓一次同意帶過另一件
+        return "改長期授權和推送要分成兩條指令執行，各自取得 user 同意。" if granting else reason
+    if granting:
+        return REASON_GRANT
     if not commands:
         return None
     suite = full_suite_command(commands, root)
@@ -591,6 +662,8 @@ def check_files(agent, tool_name, tool_input, cwd, root):
     targets = agent.file_targets(tool_name, tool_input)
     gated = set()
     for action, path in targets:
+        if action == "edit" and re.search(r"(?:^|/)\.collab-kit/+grants\.json$", path.replace("\\", "/")):
+            return REASON_GRANT
         if is_secret_name(path):
             return REASON_SECRET  # 先看完其他檔：密鑰檔優先於受保護檔
         if action == "edit":
@@ -794,6 +867,10 @@ def session_start(agent, data, root):
             parts.append(update_text(root))
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
             sys.stderr.write("collab_hook: 沒有檢查 kit 新版本（%s）\n" % exc)
+    try:
+        parts.append(grants.session_text())
+    except (OSError, ValueError) as exc:
+        sys.stderr.write("collab_hook: 長期授權讀不出來（%s）\n" % exc)
     try:
         parts.append(session_start_text(data, root))
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
