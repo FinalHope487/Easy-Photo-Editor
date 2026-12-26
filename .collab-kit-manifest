@@ -1,15 +1,15 @@
 # collab-kit-init 安裝清單：kit 擁有、每次整份覆寫的檔（md5，去 CR）。專案不要改這個檔
 # option: hooks=1 design=1 allow-push-main=0 quota-notice=1 layout=root
-# kit: 3cd52fe585f1e6542fa482484d74fd02e8c2184d https://github.com/FinalHope487/collab-kit-init.git
+# kit: 0401aa00dd198af74ac01820b4aa6c9fc87410ce https://github.com/FinalHope487/collab-kit-init.git
 22a2d5df9460d95bef558eab5545760d  .claude/skills/quota-notice/.claude-plugin/plugin.json
 dd2e47dc7b69fe8655b40763b35227e0  .claude/skills/quota-notice/.gitignore
 fe84519d7a9fd3ce61615dc24f89a4ba  .claude/skills/quota-notice/hooks/hooks.json
 0dca3763890010d77266fbb7701372a4  .claude/skills/quota-notice/hooks/register.ts
 036cfec8b44209255f2bbd2ad75051a4  .claude/skills/quota-notice/types/index.d.ts
-57a2c983f831d5651f87cd96e2355694  .collab-kit-version
-8387e1080baccbf81e80232a094df489  AGENTS.md
+42365e9993d9c350feee096a70dd7811  .collab-kit-version
+d87da2795019095bea74e0383e65806e  AGENTS.md
 da37d8004e68476131bb4b089a4a455b  docs/agents/agy.md
-bf3233f184ee83c887812e323e0ed1a4  docs/agents/claude.md
+7bc86d8ba3a810df075ed3021b8a0ad7  docs/agents/claude.md
 98fe0aa78030d4a65d44cd7743b528e0  docs/agents/codex.md
 b2af02f89f4292a05f5dd96546edcd9f  docs/agents/generic.md
 7872aeec89ab83d08e60e08151158495  docs/procedures/chores.md
@@ -22,9 +22,9 @@ f81b6dfbdd50d7b39839750d5fd09345  docs/procedures/model-selection.md
 c5959921134835578dcd4775028dbbe6  docs/procedures/verification.md
 f0a26d6f144c94b93b30cce1ac2f6a74  docs/procedures/workflow.md
 de95394b92a7f876ef710a043c342eb0  tools/hooks/agent_agy.py
-2ec466d90f314ce7d9a62f63381df862  tools/hooks/agent_claude.py
+e8eeffc15ea54213518047af704f25da  tools/hooks/agent_claude.py
 116866d63b31e949caa7cd7137b7e337  tools/hooks/agent_codex.py
-7dc3c3133bb97ab5be9b4e841ac84658  tools/hooks/collab_adapters.py
+19e4b3ef90f77db06fac1d362f02fea5  tools/hooks/collab_adapters.py
 9273a955437dc8e6e81851902e5a8df9  tools/hooks/collab_hook.py
 52816b30b5a5edcd1b301dd3e3e47450  tools/hooks/doc_check.py
 5dcdd51549bad798b78a43a6dc0e2fe6  tools/hooks/git_guard.py

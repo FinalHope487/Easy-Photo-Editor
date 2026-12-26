@@ -39,6 +39,7 @@ class Agent:
     config = ""  # hook 設定檔的專案相對路徑
     after_install = ""  # 裝完之後 user 還要做的事
     switches = ()  # user 打出來只是打開某個模式的關鍵字，不算同意
+    settings = {}  # hook 之外要寫進設定檔的鍵；專案已經有這個鍵就不動
     entry_files = ()  # 這家專用的入口檔，文件檢查會看它引用的路徑
 
     def check_docs(self, files, tracked, state_path, staged_text):
@@ -128,6 +129,8 @@ class Agent:
         for event, groups in ({} if remove else ours).items():
             new_hooks.setdefault(event, []).extend(groups)
         result["hooks"] = new_hooks
+        for key, value in ({} if remove else self.settings).items():
+            result.setdefault(key, value)
         return result
 
     def tier(self, model):

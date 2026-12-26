@@ -23,5 +23,6 @@ Haiku 5.5 單次請求的輸入超過 10 萬 token，單價變 5 倍：看的是
 ## 問 user 與 hook
 
 - 內建問答工具是 AskUserQuestion
+- 裝 hook 時，`.claude/settings.json` 沒有 `attribution` 就補一份，關掉內建的提交與 PR 署名。雲端 session 一次開多個 repo 時不讀專案設定，也不跑專案的 hook，要自己照 `AGENTS.md` 不加署名、用 user 的身分提交
 - `CLAUDE.md` 已匯入 `AGENTS.md` 與 `STATE.md`，不用重讀
 - 需要同意的動作（推 main、force push、金鑰檔、改規則檔第 2 次）會跳出權限提示，user 按允許就由你執行

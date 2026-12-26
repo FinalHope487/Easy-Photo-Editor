@@ -13,8 +13,10 @@ class Claude(Agent):
     tiers = (("haiku", "low"), ("sonnet", "mid"), ("opus", "high"), ("fable", "high"))
     env = ("CLAUDECODE",)
     config = ".claude/settings.json"
-    after_install = "開啟這個專案時接受專案信任對話框；改過設定檔後用 /hooks 確認載入"
+    after_install = "開啟這個專案時接受專案信任對話框；改過設定檔後用 /hooks 確認載入。設定檔原本沒有 attribution 時會補上，提交與 PR 不再加 AI 署名"
 
+    # 提交、PR 不加署名與 session 連結。不寫成 false：舊版會因此整份設定檔不讀
+    settings = {"attribution": {"commit": "", "pr": "", "sessionUrl": False}}
     switches = ("ultracode",)
     entry_files = ("CLAUDE.md",)
 
