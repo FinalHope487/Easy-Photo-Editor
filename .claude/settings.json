@@ -1,0 +1,65 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/tools/hooks/collab_hook.py\"; [ -f \"$f\" ] || { echo \"collab hook: 找不到 $f\" >&2; exit 1; }; exec python3 \"$f\" --agent claude'",
+            "timeout": 10,
+            "statusMessage": "載入待答問題"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/tools/hooks/collab_hook.py\"; [ -f \"$f\" ] || { echo \"collab hook: 找不到 $f\" >&2; exit 1; }; exec python3 \"$f\" --agent claude'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(?:Bash|PowerShell|Agent|Task|Workflow|Edit|Write|MultiEdit|Read|mcp__.*(?:browser|playwright|devtools|cua_repl).*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/tools/hooks/collab_hook.py\"; [ -f \"$f\" ] || { echo \"collab hook: 找不到 $f\" >&2; exit 1; }; exec python3 \"$f\" --agent claude'",
+            "timeout": 10,
+            "statusMessage": "檢查 collab 規則"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(?:Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|AskUserQuestion)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/tools/hooks/collab_hook.py\"; [ -f \"$f\" ] || { echo \"collab hook: 找不到 $f\" >&2; exit 1; }; exec python3 \"$f\" --agent claude'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/tools/hooks/collab_hook.py\"; [ -f \"$f\" ] || { echo \"collab hook: 找不到 $f\" >&2; exit 1; }; exec python3 \"$f\" --agent claude'",
+            "timeout": 30,
+            "statusMessage": "檢查是否還有沒 commit 的改動"
+          }
+        ]
+      }
+    ]
+  }
+}

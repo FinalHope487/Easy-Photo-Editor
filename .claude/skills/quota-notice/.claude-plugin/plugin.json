@@ -1,0 +1,1 @@
+{ "name": "quota-notice", "version": "0.1.0", "description": "訂閱額度跨過門檻時，把剩餘額度和做法交給模型，75% 起不開新子代理" }

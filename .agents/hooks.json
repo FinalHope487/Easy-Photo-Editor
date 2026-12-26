@@ -1,0 +1,49 @@
+{
+  "collab-kit": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python ../tools/hooks/collab_hook.py --agent agy",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python ../tools/hooks/collab_hook.py --agent agy",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(?:run_command|write_file|edit_file|read_file|invoke_subagent|mcp_.*(?:browser|playwright|devtools).*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ../tools/hooks/collab_hook.py --agent agy",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(?:run_command|write_file|edit_file|ask_question|mcp_.*(?:browser|playwright|devtools).*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ../tools/hooks/collab_hook.py --agent agy",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python ../tools/hooks/collab_hook.py --agent agy",
+        "timeout": 30
+      }
+    ]
+  }
+}
