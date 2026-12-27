@@ -1,7 +1,7 @@
 開工先做這兩件，再動手：
 
 1. 讀 `STATE.md`。
-2. 你是別的 agent 派工的子代理：跳過這一項，照交辦做。user 的訊息旁邊沒有附上「session 清單」的提示，就是沒有 hook 幫你：現在自己執行 `python3 tools/hooks/collab_hook.py --start`（一般指令，不靠 hook，任何工具都能跑），並讀 `docs/agents/generic.md` 照做，回報前還有一個收尾指令要跑。有出現的話，要開代理、送審或選模型時再讀 `docs/agents/` 裡你這個工具的檔。
+2. 你是別的 agent 派工的子代理：跳過這一項，照交辦做。user 的訊息旁邊沒有附上「session 清單」的提示，就是沒有 hook 幫你：現在自己執行 `python3 tools/hooks/collab_hook.py --start`（一般指令，不靠 hook，任何工具都能跑），並讀 `docs/agents/generic.md` 照做，回報前還有一個收尾指令要跑。有出現的話，要開代理、開 session、送審或選模型時再讀 `docs/agents/` 裡你這個工具的檔。
 
 用 user 的語言回答。
 
@@ -19,6 +19,7 @@
 - 可能遺失資料：改資料格式且既有存檔讀不起來（見 `docs/procedures/data-format.md`）、建 migration／db push、刪除或覆蓋既有資料（為了測試或試跑也算）、批次改用戶資料、`git push --force`／`--force-with-lease`
 - 資安暴露：動加密演算法／金鑰處理／認證流程、改權限模型、新增或移除相依套件、deploy／改 production env
 - 密鑰與環境變數：讀取、印出、寫入、提交 `.env` 或憑證類檔案，或把它們傳給外部服務。遮住值只看變數名也算讀取；要查變數名就看 `.env.example` 和程式
+- 開新 session，或傳訊給其他現存 session：可以提議，user 同意一次做一次；user 這次主動叫你做就是同意。問的時候說明要做什麼、用什麼模型。工具自己跳出的確認卡片或權限提示就是詢問，不用另外在對話裡問；兩者都沒有才自己問。本 session 的 fork 與子代理不算；`docs/project-rules.md` 明列的外部工具不在此限
 - 對外發送：寄信、發訊息、發佈或留言等會讓其他人看到的動作
 - 刪除或停用雲端資源：儲存、資料庫、服務、DNS、帳號
 - 不符合 `docs/procedures/delegation.md` 五項的委派
@@ -35,7 +36,6 @@
 
 - 在規則檔新增規則行或章節，或在既有條文加字改寫
 - 在 `ROADMAP`／`QUESTIONS` 等檔案新增原本不存在的章節或欄位（照該檔格式加一個條目不算）
-- 開新 session，或傳訊給其他現存 session（本 session 的 fork 與子代理不算；`docs/project-rules.md` 明列的外部工具不在此限）
 
 規則檔＝`AGENTS.md`、`docs/procedures/` 與 `docs/agents/`，由 kit 擁有，重裝時整份覆寫。本專案專屬的規則、授權與指令寫進 `docs/project-rules.md`；user 說「記成規則」「以後都這樣」時也寫那裡，不算要求改規則檔。認為是各專案通用的改進時，寫進 `QUESTIONS.md` 等 user 決定是否回提 kit。理由：寫進規則檔的內容下次重裝會被蓋掉，而且其他專案拿不到。
 
@@ -104,7 +104,7 @@
 | 要改程式、測試、文件或設定，依檔首指引分段讀 | `docs/procedures/verification.md` |
 | 改動後既有存檔可能讀不起來，或 Schema 變了 | `docs/procedures/data-format.md` |
 | 要替任務選模型或寫跨模型交接計畫 | `docs/procedures/model-selection.md` |
-| 要開代理、送審，或要看自己的工具怎麼問 user、有哪些 hook | `docs/agents/` 裡你這個工具的檔，沒有就 `docs/agents/generic.md` |
+| 要開代理、開 session、送審，或要看自己的工具怎麼問 user、有哪些 hook | `docs/agents/` 裡你這個工具的檔，沒有就 `docs/agents/generic.md` |
 | 要把工作交給 fork、子代理或另一個 agent 工具，或先替它寫交辦 | `docs/procedures/delegation.md` |
 | 本輪是重複性工作：同樣步驟要對多個對象做、user 說之後還會再做，或要續跑上次的批次 | `docs/procedures/workflow.md` |
 | 本輪修改過檔案，進入任務收尾或要 commit／push，依檔首指引分段讀 | `docs/procedures/close-round.md` |

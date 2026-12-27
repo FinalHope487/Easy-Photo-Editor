@@ -73,6 +73,10 @@ class Agent:
         """這次呼叫是在開代理就回傳 Spawn，不是就回傳 None。"""
         return None
 
+    def session_action(self, data):
+        """這次呼叫不經 user 點選就會開新 session 或傳訊給別的 session 時，回傳動作說明；不是就回傳 None。"""
+        return None
+
     def answers(self, data):
         """這次是問答工具時，回傳 user 選的或填的內容（字串清單）；不是就回傳 None。"""
         return None

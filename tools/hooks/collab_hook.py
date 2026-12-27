@@ -45,6 +45,8 @@
                   · Windows 上含反斜線的 sed -i／perl -i：同一 session 同一指令第 1 次擋下，建議改用腳本檔或編輯工具
                 - 開代理：低階與每則 user 訊息 3 個以內的中階模型放行，寫在 workflow 裡也一樣；沒填 model 擋下要求明填；
                   高階、fork、更多或數不出幾個的中階、看不出模型的擋下，user 同意後用 --note <清單代碼> allow 登記才放行
+                - 開新 session、傳訊給別的 session：不經 user 點選就會發生的需要 user 同意（start_session 的
+                  offer／own_initiative 只放卡片，不攔）；目前只有 Claude Code 認得出來
                 - 檔案工具：碰 .env 與金鑰、憑證類檔案需要 user 同意
                 - 受保護檔分兩步，同一 session、同一組檔各自計數：kit 擁有的規則檔（AGENTS.md、docs/procedures/*.md、docs/agents/*.md），
                   以及公開契約與介面規範（docs/spec.md、DESIGN.md）。第 1 次 deny：規則檔要 agent 想想該不該放別處
@@ -130,6 +132,9 @@ REASON_GRANT = AskUser(
 REASON_SECRET = AskUser(
     "需 user 同意：讀取、寫入或提交 .env、金鑰、憑證類檔案（規則檔〈必須先問 user〉）。",
     "請用內建問答工具向 user 確認；user 同意後，由 user 自己處理。",
+)
+REASON_SESSION = AskUser(
+    "需 user 同意：{action}（規則檔〈必須先問 user〉）。同意一次只做一次。", "請由 user 自己操作。"
 )
 DEFER = (
     "還沒問過 user 就先別重試，也不要為這件事停下來等 user：把預計改什麼、改哪個檔、為什麼寫成 QUESTIONS.md 的一題"
@@ -2046,8 +2051,11 @@ def pre_tool_use(agent, data, root, allow_push_main):
     cwd = data.get("cwd") or root
     command = agent.shell_command(tool_name, tool_input)
     spawn = agent.spawned(data, root)
+    action = agent.session_action(data)
     if spawn is not None:
         reason = check_agent(agent, spawn, data, root)
+    elif action is not None:
+        reason = AskUser(REASON_SESSION.format(action=action), REASON_SESSION.no_ask_tail)
     elif command is not None:
         push_pass(root, None)  # 上一次問過但沒推的（user 拒絕）不能留給這一條用
         reason = check_shell(command, cwd, root, allow_push_main)

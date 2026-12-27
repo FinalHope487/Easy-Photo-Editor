@@ -1,15 +1,15 @@
 # collab-kit-init 安裝清單：kit 擁有、每次整份覆寫的檔（md5，去 CR）。專案不要改這個檔
 # option: hooks=1 design=1 allow-push-main=0 quota-notice=1 layout=root
-# kit: 0401aa00dd198af74ac01820b4aa6c9fc87410ce https://github.com/FinalHope487/collab-kit-init.git
+# kit: 349349b6eb6f2561686f10b8cb679babf8d19e3b https://github.com/FinalHope487/collab-kit-init.git
 22a2d5df9460d95bef558eab5545760d  .claude/skills/quota-notice/.claude-plugin/plugin.json
 dd2e47dc7b69fe8655b40763b35227e0  .claude/skills/quota-notice/.gitignore
 fe84519d7a9fd3ce61615dc24f89a4ba  .claude/skills/quota-notice/hooks/hooks.json
 0dca3763890010d77266fbb7701372a4  .claude/skills/quota-notice/hooks/register.ts
 036cfec8b44209255f2bbd2ad75051a4  .claude/skills/quota-notice/types/index.d.ts
-42365e9993d9c350feee096a70dd7811  .collab-kit-version
-d87da2795019095bea74e0383e65806e  AGENTS.md
+7d8c4ce4112a542d88668a2c8553f09b  .collab-kit-version
+93994a6a7e407bb504f2d3d962fa0657  AGENTS.md
 da37d8004e68476131bb4b089a4a455b  docs/agents/agy.md
-7bc86d8ba3a810df075ed3021b8a0ad7  docs/agents/claude.md
+885c2abd2ea2958f38cccb87e5b216cd  docs/agents/claude.md
 98fe0aa78030d4a65d44cd7743b528e0  docs/agents/codex.md
 b2af02f89f4292a05f5dd96546edcd9f  docs/agents/generic.md
 7872aeec89ab83d08e60e08151158495  docs/procedures/chores.md
@@ -22,10 +22,10 @@ f81b6dfbdd50d7b39839750d5fd09345  docs/procedures/model-selection.md
 c5959921134835578dcd4775028dbbe6  docs/procedures/verification.md
 f0a26d6f144c94b93b30cce1ac2f6a74  docs/procedures/workflow.md
 de95394b92a7f876ef710a043c342eb0  tools/hooks/agent_agy.py
-e8eeffc15ea54213518047af704f25da  tools/hooks/agent_claude.py
+659356cdb8410c0d90e5117445e98d11  tools/hooks/agent_claude.py
 116866d63b31e949caa7cd7137b7e337  tools/hooks/agent_codex.py
-19e4b3ef90f77db06fac1d362f02fea5  tools/hooks/collab_adapters.py
-9273a955437dc8e6e81851902e5a8df9  tools/hooks/collab_hook.py
+3ca7363bb401ec31a68c34580d15da76  tools/hooks/collab_adapters.py
+c921884311cd1c4ed46621cf315a646d  tools/hooks/collab_hook.py
 52816b30b5a5edcd1b301dd3e3e47450  tools/hooks/doc_check.py
 5dcdd51549bad798b78a43a6dc0e2fe6  tools/hooks/git_guard.py
 1e45c29fa0a5255f56776be4fd39e56d  tools/hooks/grants.py

@@ -5,6 +5,18 @@ import re
 from collab_adapters import BROWSER_TOOLS, UNKNOWN_MODEL, Agent, Spawn, sh_command
 
 
+# 桌面 app 與 CLI 裡會開 session 或傳訊給別的 session 的工具；start_session、SendMessage 另看參數
+_SESSION_ACTIONS = {
+    "mcp__ccd_session__start_session": "開新 session",
+    "mcp__ccd_session__hand_off_to_session": "交接到新 session",
+    "mcp__ccd_session__move_to_cloud": "把工作移到雲端 session",
+    "mcp__ccd_session_mgmt__send_message": "傳訊給別的 session",
+    "SendMessage": "傳訊給別的 session",
+}
+# SendMessage 也用來續傳本 session 的子代理：只認得出這幾種開頭是別的 session，用名稱叫的認不出來
+_OTHER_SESSION = ("local_", "session_", "bridge:", "uds:")
+
+
 class Claude(Agent):
     name = "claude"
     label = "Claude Code"
@@ -51,6 +63,18 @@ class Claude(Agent):
             "有 sonnet 寫在迴圈或函式裡（含 map、pipeline 的），數不出會開幾個；確定不多就逐個寫出來，例如 parallel([() => agent(...), () => agent(...)])。" if repeats else "")
         return Spawn(models, "workflow", repeats, seen)
 
+    def session_action(self, data):
+        tool, values = data.get("tool_name"), data.get("tool_input")
+        values = values if isinstance(values, dict) else {}
+        action = _SESSION_ACTIONS.get(tool)
+        if tool == "mcp__ccd_session__start_session":
+            # 這兩種只放一張卡片，user 點了才開；帶 proposal_id 是直接啟動舊提案
+            if values.get("initiation") in ("offer", "own_initiative") and "proposal_id" not in values:
+                return None
+        if tool == "SendMessage" and not str(values.get("to") or "").startswith(_OTHER_SESSION):
+            return None
+        return action
+
     def answers(self, data):
         if data.get("tool_name") != "AskUserQuestion":
             return None
@@ -64,7 +88,8 @@ class Claude(Agent):
         return {
             "SessionStart": [{"matcher": "startup|resume|clear|compact", "hooks": [dict(run, statusMessage="載入待答問題")]}],
             "UserPromptSubmit": [{"hooks": [run]}],
-            "PreToolUse": [{"matcher": "^(?:Bash|PowerShell|Agent|Task|Workflow|Edit|Write|MultiEdit|Read|" + BROWSER_TOOLS + ")$",
+            "PreToolUse": [{"matcher": "^(?:Bash|PowerShell|Agent|Task|Workflow|Edit|Write|MultiEdit|Read|"
+                            + "|".join(_SESSION_ACTIONS) + "|" + BROWSER_TOOLS + ")$",
                             "hooks": [dict(run, statusMessage="檢查 collab 規則")]}],
             "PostToolUse": [{"matcher": "^(?:Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|AskUserQuestion)$", "hooks": [run]}],
             "Stop": [{"hooks": [dict(run, timeout=30, statusMessage="檢查是否還有沒 commit 的改動")]}],
